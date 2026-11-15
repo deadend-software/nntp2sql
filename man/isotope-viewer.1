@@ -1,5 +1,5 @@
 .\" Manual page for isotope-viewer
-.TH ISOTOPE-VIEWER 1 "2026-10-31" "nntp2sql (beta 0.50)" "User Commands"
+.TH ISOTOPE-VIEWER 1 "2026-11-15" "nntp2sql (beta 0.50)" "User Commands"
 .SH NAME
 isotope-viewer \- browse nntp2sql articles and yEnc files, read text articles, and view images
 .SH SYNOPSIS
@@ -93,7 +93,8 @@ Remembered between runs.
 Hides files that are missing part headers or are ambiguous, in both modes. Remembered between runs.
 .TP
 .B Queue selected, Check all shown, Clear queue
-Choose files for download.
+Choose files for download. Checking a file row adds it to the queue; unchecking it removes it. The queue is
+shown immediately in the bottom Download manager.
 .TP
 .B Download file / queue, Download to...
 Fetch the chosen files into the Save to folder (or a folder you pick). Each file is assembled from its
@@ -102,13 +103,31 @@ overwritten. A file is saved only when it is complete: if a part's header is mis
 part is no longer on the server, the file is refused with a message and nothing is written; incomplete files
 are never saved partly.
 .TP
+.B Download manager
+The bottom panel of the main window shows the queued-file count, live progress, and controls to start queued
+files or stop the active transfer. Every entry shows article/part number, poster, date, decoded size, subject/file
+name, and state. The manager can sort entries, remove them from the queue, delete a downloaded file, or clear
+the queue, with an individual progress bar for every entry. The manager owns the threaded file-download queue;
+its operation is independent of article reading.
+Partial staging data is discarded automatically when a transfer stops or fails.
+.TP
 .B Read article
 Opens the selected article in its own window (see ARTICLE WINDOW). The selection may be any article; in Files
 mode the file's first part is read.
+.PP
+Double-clicking an article row performs the same action as Read article. The article window displays headers and
+content, shows supported MIME or inline yEnc images with zoom and Save image controls, and provides Reply/Post.
+The main article list also displays a metadata header and shows article/part number, poster, date, size when known,
+and subject/file name for each row.
+.PP
+Article reading is managed separately from file downloads. It uses its own NNTP connection and cancellable
+background task with an independent \(lqArticle reader\(rq status. Reading
+can continue while the threaded file download manager is downloading queued files. The download manager has
+its own progress display and \(lqStop download\(rq button; stopping one operation does not cancel the other.
 .TP
 .B Auto-load text articles
 When on, selecting a single text article in Articles mode loads its body automatically. Text articles mode
-always does this. If the body cannot be read, the details pane shows the reason.
+always does this. If the body cannot be read, the main status area shows the reason.
 .TP
 .B View image
 Download the selected image file (jpg, png, gif, webp, bmp, tiff, avif, heic) and show it in an article

@@ -293,6 +293,7 @@ static char *download_file(NewsFile *file, const TransferSettings *settings,
         }
     }
     if (ok && !g_cancellable_set_error_if_cancelled(cancel, error)) {
+        file->size = first->decoder.size;
         char *destination = g_build_filename(settings->directory, first->decoder.name, NULL);
         /* Hard-link publication is atomic and refuses to replace an existing file.
          * Staging is on the same filesystem as the selected destination. */
@@ -323,11 +324,15 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
         if (g_cancellable_set_error_if_cancelled(cancel, &first_error)) break;
         NewsFile *f = g_ptr_array_index(files, i);
         gint64 started = g_get_monotonic_time();
+        f->downloading = TRUE;
+        f->progress = 0.0;
         GError *file_error = NULL;
         char *saved = download_file(f, settings, progress, cancel, &file_error);
         f->elapsed = (g_get_monotonic_time() - started) / 1000000.0;
+        f->downloading = FALSE;
         g_free(f->status);
         if (saved) {
+            f->progress = 1.0;
             f->status = g_strdup("Complete — decoded sizes and CRCs verified");
             g_free(f->saved_path);
             f->saved_path = g_strdup(saved);

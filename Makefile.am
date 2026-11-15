@@ -6,8 +6,8 @@ bin_PROGRAMS += isotope-viewer hydrogen-group-viewer
 endif
 
 nntp2sql_SOURCES = main.c src/export_html.c
-nntp2sql_LDADD = @OPENSSL_LIBS@ @SQLITE3_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@
-nntp2sql_CFLAGS = @OPENSSL_CFLAGS@ @SQLITE3_CFLAGS@ @MYSQL_CFLAGS@
+nntp2sql_LDADD = @OPENSSL_LIBS@ @ZLIB_LIBS@ @SQLITE3_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@
+nntp2sql_CFLAGS = @OPENSSL_CFLAGS@ @ZLIB_CFLAGS@ @SQLITE3_CFLAGS@ @MYSQL_CFLAGS@
 
 # Ensure headers in src/ are found
 AM_CPPFLAGS = -Isrc

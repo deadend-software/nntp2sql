@@ -59,6 +59,7 @@
 
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <zlib.h>
 #include "src/export_html.h" /* HTML export declarations */
 
 #define BUFSZ 8192
@@ -83,6 +84,7 @@ typedef enum {
 static FILE *g_log = NULL;
 static int g_verbose = 0;
 static int g_upsert = 1; /* default enabled so skeleton/initialized DBs accept new articles */
+static int g_compress = 0; /* opt-in NNTP COMPRESS DEFLATE */
 static volatile sig_atomic_t g_stop_requested = 0;
 static volatile sig_atomic_t g_stop_signal = 0;
 static _Atomic long long g_sql_records_updated = 0;
@@ -92,6 +94,14 @@ static _Atomic long long g_groups_updated = 0;
 static void handle_stop_signal(int sig) {
     g_stop_requested = 1;
     g_stop_signal = sig;
+    /* Give workers a brief window to unwind normally.  If a database driver or
+     * TLS call is not interruptible, SIGALRM guarantees Ctrl+C still ends the
+     * process instead of leaving the main thread stuck in pthread_join(). */
+    alarm(2);
+}
+
+static void handle_forced_stop(int sig) {
+    _exit(128 + sig);
 }
 
 static const char *describe_error(AppError e) {
@@ -167,7 +177,19 @@ typedef struct {
     char rbuf[65536];
     size_t rpos;
     size_t rlen;
+    unsigned char netbuf[65536];
+    size_t netpos;
+    size_t netlen;
+    int compressed;
+    z_stream zin;
+    z_stream zout;
+    unsigned char zoutbuf[65536];
+    int cap_over;
+    int cap_xover;
+    int cap_compress;
 } Conn;
+
+static int conn_wait_readable(Conn *c, int total_timeout_ms);
 
 static int tcp_connect(const char *host, const char *port) {
     struct addrinfo hints, *res, *rp;
@@ -232,6 +254,11 @@ static void conn_init(Conn *c) {
 
 static void conn_cleanup(Conn *c) {
     if (!c) return;
+    if (c->compressed) {
+        inflateEnd(&c->zin);
+        deflateEnd(&c->zout);
+        c->compressed = 0;
+    }
     if (c->ssl) { SSL_shutdown(c->ssl); SSL_free(c->ssl); c->ssl = NULL; }
     if (c->ctx) { SSL_CTX_free(c->ctx); c->ctx = NULL; }
     if (c->sock >= 0) close(c->sock);
@@ -240,6 +267,37 @@ static void conn_cleanup(Conn *c) {
     c->last_code = 0;
     c->rpos = 0;
     c->rlen = 0;
+}
+
+static ssize_t conn_read_raw(Conn *c, void *buf, size_t len) {
+    ssize_t r = c->use_ssl ? SSL_read(c->ssl, buf, (int)len) : recv(c->sock, buf, len, 0);
+    if (r > 0) c->bytes_read += (long long)r;
+    return r;
+}
+
+static ssize_t conn_write_raw(Conn *c, const void *buf, size_t len) {
+    return c->use_ssl ? SSL_write(c->ssl, buf, (int)len) : send(c->sock, buf, len, 0);
+}
+
+static int conn_fill_compressed(Conn *c) {
+    c->rpos = c->rlen = 0;
+    while (c->rlen == 0) {
+        if (c->zin.avail_in == 0) {
+            c->netpos = c->netlen = 0;
+            if (!conn_wait_readable(c, 15000)) return 0;
+            ssize_t n = conn_read_raw(c, c->netbuf, sizeof(c->netbuf));
+            if (n <= 0) return 0;
+            c->zin.next_in = c->netbuf;
+            c->zin.avail_in = (uInt)n;
+        }
+        c->zin.next_out = (Bytef *)c->rbuf;
+        c->zin.avail_out = (uInt)sizeof(c->rbuf);
+        int rc = inflate(&c->zin, Z_SYNC_FLUSH);
+        if (rc != Z_OK && rc != Z_STREAM_END) return 0;
+        c->rlen = sizeof(c->rbuf) - c->zin.avail_out;
+        if (rc == Z_STREAM_END && c->rlen == 0) return 0;
+    }
+    return 1;
 }
 
 static int conn_wait_readable(Conn *c, int total_timeout_ms) {
@@ -273,11 +331,13 @@ static ssize_t conn_readline(Conn *c, char *buf, size_t bufsz) {
         if (c->rpos >= c->rlen) {
             c->rpos = c->rlen = 0;
             if (!conn_wait_readable(c, 15000)) return -1;
-            ssize_t r = c->use_ssl
-                ? SSL_read(c->ssl, c->rbuf, sizeof(c->rbuf))
-                : recv(c->sock, c->rbuf, sizeof(c->rbuf), 0);
-            if (r <= 0) return -1;
-            c->rlen = (size_t)r;
+            if (c->compressed) {
+                if (!conn_fill_compressed(c)) return -1;
+            } else {
+                ssize_t r = conn_read_raw(c, c->rbuf, sizeof(c->rbuf));
+                if (r <= 0) return -1;
+                c->rlen = (size_t)r;
+            }
         }
         size_t avail = c->rlen - c->rpos;
         size_t room = bufsz - 1 - pos;
@@ -297,7 +357,6 @@ static ssize_t conn_readline(Conn *c, char *buf, size_t bufsz) {
     }
     buf[pos] = '\0';
     if (pos < 2 || buf[pos-2] != '\r' || buf[pos-1] != '\n') return -1;
-    c->bytes_read += (long long)pos;
     return (ssize_t)pos;
 }
 
@@ -351,15 +410,33 @@ static ssize_t conn_sendf(Conn *c, const char *fmt, ...) {
         if (len + 2 >= sizeof(buf)) return -1;
         buf[len++] = '\r'; buf[len++] = '\n'; buf[len] = '\0';
     }
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t n = c->use_ssl ? SSL_write(c->ssl, buf + sent, (int)(len - sent)) :
-            send(c->sock, buf + sent, len - sent, 0);
-        if (n < 0 && !c->use_ssl && errno == EINTR) continue;
-        if (n <= 0) return -1;
-        sent += (size_t)n;
+    if (!c->compressed) {
+        size_t sent = 0;
+        while (sent < len) {
+            ssize_t n = conn_write_raw(c, buf + sent, len - sent);
+            if (n < 0 && !c->use_ssl && errno == EINTR) continue;
+            if (n <= 0) return -1;
+            sent += (size_t)n;
+        }
+        return (ssize_t)sent;
     }
-    return (ssize_t)sent;
+    c->zout.next_in = (Bytef *)buf;
+    c->zout.avail_in = (uInt)len;
+    do {
+        c->zout.next_out = c->zoutbuf;
+        c->zout.avail_out = (uInt)sizeof(c->zoutbuf);
+        int rc = deflate(&c->zout, Z_SYNC_FLUSH);
+        if (rc != Z_OK) return -1;
+        size_t produced = sizeof(c->zoutbuf) - c->zout.avail_out;
+        size_t sent = 0;
+        while (sent < produced) {
+            ssize_t n = conn_write_raw(c, c->zoutbuf + sent, produced - sent);
+            if (n < 0 && !c->use_ssl && errno == EINTR) continue;
+            if (n <= 0) return -1;
+            sent += (size_t)n;
+        }
+    } while (c->zout.avail_in > 0);
+    return (ssize_t)len;
 }
 
 /* initialize SSL for client */
@@ -1076,6 +1153,46 @@ static int nntp_auth(Conn *c, const char *user, const char *pass) {
     return code;
 }
 
+static void nntp_capabilities(Conn *c) {
+    char line[BUFSZ];
+    c->cap_over = c->cap_xover = c->cap_compress = 0;
+    if (conn_sendf(c, "CAPABILITIES") <= 0 || conn_readline(c, line, sizeof(line)) <= 0 || atoi(line) != 101)
+        return;
+    char *caps = conn_read_multiline(c);
+    if (!caps) return;
+    char *save = NULL;
+    for (char *p = strtok_r(caps, "\n", &save); p; p = strtok_r(NULL, "\n", &save)) {
+        while (*p == ' ' || *p == '\t' || *p == '\r') ++p;
+        if (strncasecmp(p, "OVER", 4) == 0 && (p[4] == '\0' || p[4] == ' ' || p[4] == '\t' || p[4] == '\r')) c->cap_over = 1;
+        if (strncasecmp(p, "XOVER", 5) == 0 && (p[5] == '\0' || p[5] == ' ' || p[5] == '\t' || p[5] == '\r')) c->cap_xover = 1;
+        if (strncasecmp(p, "COMPRESS", 8) == 0 && (p[8] == ' ' || p[8] == '\t')) {
+            for (char *q = p + 8; *q; ++q) {
+                if (strncasecmp(q, "DEFLATE", 7) == 0) { c->cap_compress = 1; break; }
+            }
+        }
+    }
+    free(caps);
+    infof("NNTP capabilities: OVER=%d XOVER=%d COMPRESS/DEFLATE=%d", c->cap_over, c->cap_xover, c->cap_compress);
+}
+
+static int nntp_compress(Conn *c) {
+    char line[BUFSZ];
+    if (conn_sendf(c, "COMPRESS DEFLATE") <= 0 || conn_readline(c, line, sizeof(line)) <= 0 || atoi(line) != 206)
+        return 0;
+    size_t leftover = c->rlen > c->rpos ? c->rlen - c->rpos : 0;
+    if (leftover > sizeof(c->netbuf)) return 0;
+    if (leftover) memcpy(c->netbuf, c->rbuf + c->rpos, leftover);
+    c->netpos = 0;
+    c->netlen = leftover;
+    if (inflateInit(&c->zin) != Z_OK || deflateInit(&c->zout, Z_DEFAULT_COMPRESSION) != Z_OK) return 0;
+    c->zin.next_in = leftover ? c->netbuf : Z_NULL;
+    c->zin.avail_in = (uInt)leftover;
+    c->rpos = c->rlen = 0;
+    c->compressed = 1;
+    infof("NNTP DEFLATE compression enabled");
+    return 1;
+}
+
 /* request STARTTLS */
 static int nntp_starttls(Conn *c) {
     char resp[BUFSZ];
@@ -1104,7 +1221,7 @@ static int nntp_group(Conn *c, const char *group, long long *count, long long *f
 static char *nntp_xover(Conn *c, long long first, long long last) {
     char buf[BUFSZ];
     c->last_code = 0;
-    if (conn_sendf(c, "XOVER %lld-%lld", first, last) <= 0) return NULL;
+    if (conn_sendf(c, c->cap_over ? "OVER %lld-%lld" : "XOVER %lld-%lld", first, last) <= 0) return NULL;
     if (conn_readline(c, buf, sizeof(buf)) <= 0) return NULL;
     size_t blen = strlen(buf);
     while (blen && (buf[blen-1] == '\r' || buf[blen-1] == '\n')) buf[--blen] = '\0';
@@ -1568,12 +1685,17 @@ static int thread_connect(Conn *tc, WorkerArgs *wa) {
         if (nntp_starttls(tc) != 382 || !conn_starttls(tc)) goto fail;
     }
     if (wa->user && wa->pass && nntp_auth(tc, wa->user, wa->pass) != 281) goto fail;
+    nntp_capabilities(tc);
+    if (g_compress && tc->cap_compress && !nntp_compress(tc)) goto fail;
     if (nntp_group(tc, wa->group, NULL, NULL, NULL) != 211) goto fail;
     return 1;
 fail:
     conn_cleanup(tc);
     return 0;
 }
+
+static void db_begin_bulk(DB *db);
+static void db_commit_bulk(DB *db);
 
 static int store_header(WorkerArgs *wa, const char *data, long long number, int overview, int *reached_target) {
     if (reached_target) *reached_target = 0;
@@ -1596,6 +1718,14 @@ static int store_header(WorkerArgs *wa, const char *data, long long number, int 
     if (ok) {
         wa->stored++;
         update_last_item(wa, number, subject);
+        /* Keep writes inside a transaction, but commit periodically so an
+         * interrupted run does not hold the entire group in one uncommitted
+         * transaction. The caller owns wa->mutex here, so DB access remains
+         * serialized while workers continue fetching independently. */
+        if ((wa->stored % 1000) == 0) {
+            db_commit_bulk(wa->db);
+            db_begin_bulk(wa->db);
+        }
         if (wa->target_articles > 0) {
             wa->completed = wa->stored;
             if (wa->stored >= wa->target_articles && reached_target) *reached_target = 1;
@@ -2119,11 +2249,18 @@ static const char *const HELP_LINES[] = {
     "\n",
     "NEWS SERVER (NNTP)\n",
     "  --host HOST                 News server to connect to (default: localhost).\n",
-    "  --port PORT                 Server port (default: 563 with --ssl, otherwise 119).\n",
-    "  --ssl                       Encrypt the whole connection with TLS from the start (usually port 563).\n",
+    "  --provider NAME             Select documented defaults for easynews or giganews. Easynews uses\n",
+    "                              news.easynews.com and a 60-connection ceiling; Giganews uses\n",
+    "                              news.giganews.com and a 20-connection ceiling (account-dependent).\n",
+    "  --port PORT                 Server port (default: 563 with --ssl, otherwise 119). Easynews and\n",
+    "                              Giganews support implicit TLS on 563/443 and plaintext NNTP on\n",
+    "                              119/80/23; an explicit port overrides the provider preset.\n",
+    "  --ssl                       Encrypt the whole connection with TLS from the start; use port 563 or 443.\n",
     "  --starttls                  Connect in plain text, then upgrade to TLS with the STARTTLS command.\n",
     "  --user USER                 Account name. Must be given together with --pass.\n",
     "  --pass PASS                 Account password. Must be given together with --user.\n",
+    "                              After authentication, server CAPABILITIES are detected automatically so\n",
+    "                              OVER/XOVER and optional DEFLATE compression are selected safely.\n",
     "\n",
     "DATABASE\n",
     "  --db-type TYPE              Required. sqlite, mysql, mariadb or postgres.\n",
@@ -2136,8 +2273,10 @@ static const char *const HELP_LINES[] = {
     "\n",
     "WHAT TO DOWNLOAD\n",
     "  --group GROUP               Newsgroup to fetch, e.g. alt.binaries.sounds.lossless.jazz.\n",
-    "  --headers-only, --xover     Fetch headers in bulk with XOVER (much faster). Without it, each article's\n",
-    "                              full header is fetched one at a time with HEAD (slower, more detail).\n",
+    "  --headers-only, --xover     Fetch overview headers using standard OVER when advertised, falling back\n",
+    "                              to XOVER. Default is 500 articles per request; use --batch-size 1 for\n",
+    "                              one request per worker at a time. Without this option, each\n",
+    "                              article's full header is fetched one at a time with HEAD.\n",
     "  --limit N                   Fetch only the newest N articles of the group. Default: the whole group.\n",
     "  --articles N, --count N, --max-articles N, -n N\n",
     "                              Like --limit, but keep going until exactly N articles are stored, even\n",
@@ -2154,8 +2293,15 @@ static const char *const HELP_LINES[] = {
     "                              beyond the server's range (a renumbered group) it warns and starts from\n",
     "                              the beginning. With --limit, takes N articles going forward from that\n",
     "                              point; with --since, starts at the later of the two.\n",
-    "  --threads N                 Parallel server connections, 1-64 (default: 16). Respect your provider's\n",
-    "                              limit.\n",
+    "  --threads N                 Parallel server connections, 1-64 (default: 16). Requests are assigned\n",
+    "                              simultaneously to independent workers; provider presets clamp Easynews\n",
+    "                              to 60 and Giganews to 20 (your account may allow fewer).\n",
+    "  --batch-size N              Headers per XOVER request, 1-500 (default: 500). Use 1 for one\n",
+    "                              request per worker at a time; larger ranges are normally faster.\n",
+    "  --compress                  After TLS/authentication, request standard NNTP COMPRESS DEFLATE when\n",
+    "                              advertised. If unsupported, continue uncompressed. There is no separate\n",
+    "                              provider-specific gzip-header command.\n",
+    "  --no-compress               Do not request NNTP compression (useful when troubleshooting a server).\n",
     "  --retries N                 Reconnect attempts per failed request, 0-10 (default: 3).\n",
     "  --upsert                    Insert new articles and update existing ones (the default).\n",
     "  --update-only, --no-upsert  Only update articles that are already stored; never insert new ones.\n",
@@ -2230,7 +2376,7 @@ static const char *const HELP_LINES[] = {
     "  the config file wins over the one stored in the database. Built-in defaults apply to anything unset.\n",
     "  The saved file is read automatically when it exists (--no-config skips it). Config keys: host port ssl\n",
     "  starttls user pass db_type db_name db_host db_port db_user db_pass group headers_only limit\n",
-    "  progress_width threads retries.\n",
+    "  progress_width threads retries. Provider, batch size and compression are command-line options.\n",
     "\n",
     "OUTPUT\n",
     "  --progress-width N          Width of the progress bar in characters, 5-200 (default: 24).\n",
@@ -2238,7 +2384,8 @@ static const char *const HELP_LINES[] = {
     "  --log FILE                  Also append log messages to FILE.\n",
     "  --help, -h                  Show this reference. Running with no arguments does the same.\n",
     "\n",
-    "Ctrl+C stops cleanly: workers finish their current request and everything stored so far is kept (exit\n",
+    "Ctrl+C requests a clean stop: workers finish their current request and everything stored so far is\n",
+    "kept. If a network or database driver remains blocked, the process force-exits after 2 seconds (exit\n",
     "code 130).\n",
     "\n",
     "EXIT CODES\n",
@@ -2517,10 +2664,10 @@ static int args_has_option(int argc, char **argv, const char *option) {
 
 static int args_request_work(int argc, char **argv) {
     static const char *neutral[] = {
-        "--host", "--port", "--ssl", "--starttls", "--user", "--pass", "--db-type", "--db-name", "--db-host",
+        "--host", "--provider", "--port", "--ssl", "--starttls", "--user", "--pass", "--db-type", "--db-name", "--db-host",
         "--db-port", "--db-user", "--db-pass", "--conf", "--no-config", "--load-config", "--read-config",
         "--load-config-db", "--read-config-db", "--confirm-db-defaults", "--ask-db-defaults", "--progress-width",
-        "--verbose", "--log", "--help", "-h", NULL};
+        "--batch-size", "--compress", "--no-compress", "--verbose", "--log", "--help", "-h", NULL};
     for (int i = 1; i < argc; ++i) {
         if (argv[i][0] != '-' || !argv[i][1]) continue; /* a value, not an option */
         int known = 0;
@@ -2688,7 +2835,10 @@ int main(int argc, char **argv) {
     sa.sa_flags = 0;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    sa.sa_handler = handle_forced_stop;
+    sigaction(SIGALRM, &sa, NULL);
     const char *host = NULL, *port = NULL, *user = NULL, *pass = NULL;
+    const char *provider = NULL;
     int use_ssl = 0, do_starttls = 0;
     const char *db_type_s = NULL, *db_name = NULL, *db_host = NULL, *db_user = NULL, *db_pass = NULL, *db_port = NULL;
     const char *group = NULL;
@@ -2709,6 +2859,7 @@ int main(int argc, char **argv) {
     int load_config = 0, load_config_db = 0; /* --load-config (file), --load-config-db (database): explicit reads */
     int save_config = 0, save_config_db = 0, no_config = 0; /* --save-config (file), --save-config-db (database), --no-config */
     int threads = 16; /* high-throughput multithreaded worker pool for both HEAD and XOVER */
+    int batch_size = 500; /* large persistent OVER/XOVER ranges are normally fastest */
     int retries = 3; /* reconnect attempts for HEAD and XOVER */
     const char *log_path = NULL; /* optional log file */
     /* Track which flags were explicitly set on the CLI */
@@ -2726,6 +2877,11 @@ int main(int argc, char **argv) {
             host = require_arg(argv[0], argc, argv, &i, "--host", 0);
             has_cli_host = 1;
         }
+        else if (strcmp(argv[i], "--provider") == 0) {
+            provider = require_arg(argv[0], argc, argv, &i, "--provider", 0);
+            if (strcasecmp(provider, "easynews") != 0 && strcasecmp(provider, "giganews") != 0)
+                usage_and_exit(argv[0], ERR_ARGS, "--provider must be easynews or giganews");
+        }
         else if (strcmp(argv[i], "--port") == 0) {
             port = require_arg(argv[0], argc, argv, &i, "--port", 0);
             parse_checked_int(argv[0], "--port", port, 1, 65535, ERR_ARGS);
@@ -2733,6 +2889,8 @@ int main(int argc, char **argv) {
         }
         else if (strcmp(argv[i], "--ssl") == 0) { use_ssl = 1; has_cli_ssl = 1; }
         else if (strcmp(argv[i], "--starttls") == 0) { do_starttls = 1; has_cli_starttls = 1; }
+        else if (strcmp(argv[i], "--compress") == 0) { g_compress = 1; }
+        else if (strcmp(argv[i], "--no-compress") == 0) { g_compress = 0; }
         else if (strcmp(argv[i], "--user") == 0) {
             user = require_arg(argv[0], argc, argv, &i, "--user", 0);
         }
@@ -2820,6 +2978,10 @@ int main(int argc, char **argv) {
             const char *v = require_arg(argv[0], argc, argv, &i, "--threads", 0);
             threads = parse_checked_int(argv[0], "--threads", v, 1, 64, ERR_ARGS);
             has_cli_threads = 1;
+        }
+        else if (strcmp(argv[i], "--batch-size") == 0) {
+            const char *v = require_arg(argv[0], argc, argv, &i, "--batch-size", 0);
+            batch_size = parse_checked_int(argv[0], "--batch-size", v, 1, 500, ERR_ARGS);
         }
         else if (strcmp(argv[i], "--retries") == 0) {
             const char *v = require_arg(argv[0], argc, argv, &i, "--retries", 0);
@@ -2920,8 +3082,29 @@ int main(int argc, char **argv) {
         }
     }
 
+    int provider_max_connections = 64;
+    if (provider) {
+        if (strcasecmp(provider, "easynews") == 0) {
+            if (!host) host = "news.easynews.com";
+            provider_max_connections = 60;
+        } else {
+            if (!host) host = "news.giganews.com";
+            provider_max_connections = 20; /* official documentation says 10 or 20 by account */
+        }
+        if (!has_cli_ssl && !has_cli_starttls) {
+            /* An explicit provider port is authoritative: 563/443 are
+             * implicit TLS ports; 119/80/23 are plaintext NNTP ports. */
+            int selected_port = has_cli_port ? atoi(port) : 563;
+            use_ssl = selected_port == 563 || selected_port == 443;
+        }
+    }
     if (!host) host = "localhost"; /* default NNTP host */
     if (!port) port = use_ssl ? "563" : "119";
+    if (use_ssl && (atoi(port) == 119 || atoi(port) == 80 || atoi(port) == 23))
+        usage_and_exit(argv[0], ERR_ARGS,
+                       "--ssl cannot use plaintext NNTP port; use port 563 or 443 for implicit TLS, "
+                       "or remove --ssl for port 119/80/23");
+    if (provider && threads > provider_max_connections) threads = provider_max_connections;
 
     /* If only writing config file and no DB init requested, save and exit */
     if (write_conf_path && !init_db && !create_db_exit && !skeleton_db && !save_config_db && !load_config_db) {
@@ -3316,8 +3499,8 @@ int main(int argc, char **argv) {
         if ((long long)group_threads > total) group_threads = (int)total;
         if (group_threads < 1) group_threads = 1;
         WorkQueue queue = {0};
-        queue.batch_size = (total + group_threads - 1) / group_threads;
-        long long max_batch = headers_only ? (total > 2000 ? 500 : 16) : (total > 2000 ? 32 : 4);
+        queue.batch_size = headers_only ? batch_size : (total + group_threads - 1) / group_threads;
+        long long max_batch = headers_only ? batch_size : (total > 2000 ? 32 : 4);
         if (queue.batch_size > max_batch) queue.batch_size = max_batch;
         if (queue.batch_size < 1) queue.batch_size = 1;
         queue.group_first = forward_mode ? fetch_first : first;
@@ -3344,6 +3527,9 @@ int main(int argc, char **argv) {
         pthread_mutex_lock(&wa.mutex);
         render_progress(&wa, 0);
         pthread_mutex_unlock(&wa.mutex);
+        /* Persistent workers fetch concurrently; serialize only the SQL writes
+         * inside a transaction for much lower commit overhead. */
+        db_begin_bulk(&db);
         pthread_t tids[64];
         int started = 0;
         for (int t = 0; t < group_threads; ++t) {
@@ -3365,6 +3551,7 @@ int main(int argc, char **argv) {
             int error = pthread_join(tids[t], NULL);
             if (error) fatal(ERR_RUNTIME, "Worker join failed: %s", strerror(error));
         }
+        db_commit_bulk(&db);
         total_missing_all += wa.missing;
         int download_failed = wa.any_failed || queue.head != NULL || queue_any_tree_failed(&queue);
         pthread_mutex_lock(&wa.mutex);

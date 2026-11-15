@@ -1277,63 +1277,76 @@ m4trace:configure.ac:38: -1- PKG_CHECK_EXISTS([openssl], [pkg_cv_[]OPENSSL_CFLAG
 m4trace:configure.ac:38: -1- PKG_CHECK_EXISTS([openssl], [pkg_cv_[]OPENSSL_LIBS=`$PKG_CONFIG --[]libs "openssl" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
 m4trace:configure.ac:38: -1- _PKG_SHORT_ERRORS_SUPPORTED
-m4trace:configure.ac:39: -1- PKG_CHECK_MODULES([SQLITE3], [sqlite3], [HAVE_SQLITE3=yes], [HAVE_SQLITE3=no])
-m4trace:configure.ac:39: -1- m4_pattern_allow([^SQLITE3_CFLAGS$])
-m4trace:configure.ac:39: -1- m4_pattern_allow([^SQLITE3_LIBS$])
-m4trace:configure.ac:39: -1- PKG_CHECK_EXISTS([sqlite3], [pkg_cv_[]SQLITE3_CFLAGS=`$PKG_CONFIG --[]cflags "sqlite3" 2>/dev/null`
+m4trace:configure.ac:39: -1- PKG_CHECK_MODULES([ZLIB], [zlib], [HAVE_ZLIB=yes], [AC_MSG_ERROR([zlib is required for NNTP compression support])])
+m4trace:configure.ac:39: -1- m4_pattern_allow([^ZLIB_CFLAGS$])
+m4trace:configure.ac:39: -1- m4_pattern_allow([^ZLIB_LIBS$])
+m4trace:configure.ac:39: -1- PKG_CHECK_EXISTS([zlib], [pkg_cv_[]ZLIB_CFLAGS=`$PKG_CONFIG --[]cflags "zlib" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
-m4trace:configure.ac:39: -1- PKG_CHECK_EXISTS([sqlite3], [pkg_cv_[]SQLITE3_LIBS=`$PKG_CONFIG --[]libs "sqlite3" 2>/dev/null`
+m4trace:configure.ac:39: -1- PKG_CHECK_EXISTS([zlib], [pkg_cv_[]ZLIB_LIBS=`$PKG_CONFIG --[]libs "zlib" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
 m4trace:configure.ac:39: -1- _PKG_SHORT_ERRORS_SUPPORTED
-m4trace:configure.ac:40: -1- PKG_CHECK_MODULES([MYSQL], [mysqlclient], [HAVE_MYSQL=yes], [HAVE_MYSQL=no])
-m4trace:configure.ac:40: -1- m4_pattern_allow([^MYSQL_CFLAGS$])
-m4trace:configure.ac:40: -1- m4_pattern_allow([^MYSQL_LIBS$])
-m4trace:configure.ac:40: -1- PKG_CHECK_EXISTS([mysqlclient], [pkg_cv_[]MYSQL_CFLAGS=`$PKG_CONFIG --[]cflags "mysqlclient" 2>/dev/null`
+m4trace:configure.ac:40: -1- PKG_CHECK_MODULES([SQLITE3], [sqlite3], [HAVE_SQLITE3=yes], [HAVE_SQLITE3=no])
+m4trace:configure.ac:40: -1- m4_pattern_allow([^SQLITE3_CFLAGS$])
+m4trace:configure.ac:40: -1- m4_pattern_allow([^SQLITE3_LIBS$])
+m4trace:configure.ac:40: -1- PKG_CHECK_EXISTS([sqlite3], [pkg_cv_[]SQLITE3_CFLAGS=`$PKG_CONFIG --[]cflags "sqlite3" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
-m4trace:configure.ac:40: -1- PKG_CHECK_EXISTS([mysqlclient], [pkg_cv_[]MYSQL_LIBS=`$PKG_CONFIG --[]libs "mysqlclient" 2>/dev/null`
+m4trace:configure.ac:40: -1- PKG_CHECK_EXISTS([sqlite3], [pkg_cv_[]SQLITE3_LIBS=`$PKG_CONFIG --[]libs "sqlite3" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
 m4trace:configure.ac:40: -1- _PKG_SHORT_ERRORS_SUPPORTED
-m4trace:configure.ac:41: -1- PKG_CHECK_MODULES([GTK], [gtk4], [HAVE_GTK=yes], [HAVE_GTK=no])
-m4trace:configure.ac:41: -1- m4_pattern_allow([^GTK_CFLAGS$])
-m4trace:configure.ac:41: -1- m4_pattern_allow([^GTK_LIBS$])
-m4trace:configure.ac:41: -1- PKG_CHECK_EXISTS([gtk4], [pkg_cv_[]GTK_CFLAGS=`$PKG_CONFIG --[]cflags "gtk4" 2>/dev/null`
+m4trace:configure.ac:41: -1- PKG_CHECK_MODULES([MYSQL], [mysqlclient], [HAVE_MYSQL=yes], [HAVE_MYSQL=no])
+m4trace:configure.ac:41: -1- m4_pattern_allow([^MYSQL_CFLAGS$])
+m4trace:configure.ac:41: -1- m4_pattern_allow([^MYSQL_LIBS$])
+m4trace:configure.ac:41: -1- PKG_CHECK_EXISTS([mysqlclient], [pkg_cv_[]MYSQL_CFLAGS=`$PKG_CONFIG --[]cflags "mysqlclient" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
-m4trace:configure.ac:41: -1- PKG_CHECK_EXISTS([gtk4], [pkg_cv_[]GTK_LIBS=`$PKG_CONFIG --[]libs "gtk4" 2>/dev/null`
+m4trace:configure.ac:41: -1- PKG_CHECK_EXISTS([mysqlclient], [pkg_cv_[]MYSQL_LIBS=`$PKG_CONFIG --[]libs "mysqlclient" 2>/dev/null`
 		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
 m4trace:configure.ac:41: -1- _PKG_SHORT_ERRORS_SUPPORTED
-m4trace:configure.ac:45: -1- m4_pattern_allow([^HAVE_PQ$])
-m4trace:configure.ac:45: -1- m4_pattern_allow([^PQ_LIBS$])
-m4trace:configure.ac:45: -1- m4_pattern_allow([^PQ_LIBS$])
-m4trace:configure.ac:45: -1- m4_pattern_allow([^PQ_LIBS$])
-m4trace:configure.ac:58: -1- AM_CONDITIONAL([WITH_OPENSSL], [test "$HAVE_OPENSSL" = "yes"])
-m4trace:configure.ac:58: -1- m4_pattern_allow([^WITH_OPENSSL_TRUE$])
-m4trace:configure.ac:58: -1- m4_pattern_allow([^WITH_OPENSSL_FALSE$])
-m4trace:configure.ac:58: -1- _AM_SUBST_NOTMAKE([WITH_OPENSSL_TRUE])
-m4trace:configure.ac:58: -1- _AM_SUBST_NOTMAKE([WITH_OPENSSL_FALSE])
-m4trace:configure.ac:59: -1- AM_CONDITIONAL([WITH_SQLITE3], [test "$HAVE_SQLITE3" = "yes"])
-m4trace:configure.ac:59: -1- m4_pattern_allow([^WITH_SQLITE3_TRUE$])
-m4trace:configure.ac:59: -1- m4_pattern_allow([^WITH_SQLITE3_FALSE$])
-m4trace:configure.ac:59: -1- _AM_SUBST_NOTMAKE([WITH_SQLITE3_TRUE])
-m4trace:configure.ac:59: -1- _AM_SUBST_NOTMAKE([WITH_SQLITE3_FALSE])
-m4trace:configure.ac:60: -1- AM_CONDITIONAL([WITH_MYSQL], [test "$HAVE_MYSQL" = "yes"])
-m4trace:configure.ac:60: -1- m4_pattern_allow([^WITH_MYSQL_TRUE$])
-m4trace:configure.ac:60: -1- m4_pattern_allow([^WITH_MYSQL_FALSE$])
-m4trace:configure.ac:60: -1- _AM_SUBST_NOTMAKE([WITH_MYSQL_TRUE])
-m4trace:configure.ac:60: -1- _AM_SUBST_NOTMAKE([WITH_MYSQL_FALSE])
-m4trace:configure.ac:61: -1- AM_CONDITIONAL([WITH_GTK], [test "$HAVE_GTK" = "yes"])
-m4trace:configure.ac:61: -1- m4_pattern_allow([^WITH_GTK_TRUE$])
-m4trace:configure.ac:61: -1- m4_pattern_allow([^WITH_GTK_FALSE$])
-m4trace:configure.ac:61: -1- _AM_SUBST_NOTMAKE([WITH_GTK_TRUE])
-m4trace:configure.ac:61: -1- _AM_SUBST_NOTMAKE([WITH_GTK_FALSE])
-m4trace:configure.ac:65: -1- m4_pattern_allow([^LIB@&t@OBJS$])
-m4trace:configure.ac:65: -1- m4_pattern_allow([^LTLIBOBJS$])
-m4trace:configure.ac:65: -1- AM_CONDITIONAL([am__EXEEXT], [test -n "$EXEEXT"])
-m4trace:configure.ac:65: -1- m4_pattern_allow([^am__EXEEXT_TRUE$])
-m4trace:configure.ac:65: -1- m4_pattern_allow([^am__EXEEXT_FALSE$])
-m4trace:configure.ac:65: -1- _AM_SUBST_NOTMAKE([am__EXEEXT_TRUE])
-m4trace:configure.ac:65: -1- _AM_SUBST_NOTMAKE([am__EXEEXT_FALSE])
-m4trace:configure.ac:65: -1- _AC_AM_CONFIG_HEADER_HOOK(["$ac_file"])
-m4trace:configure.ac:65: -1- _AM_OUTPUT_DEPENDENCY_COMMANDS
-m4trace:configure.ac:65: -1- AM_RUN_LOG([cd "$am_dirpart" \
+m4trace:configure.ac:42: -1- PKG_CHECK_MODULES([GTK], [gtk4], [HAVE_GTK=yes], [HAVE_GTK=no])
+m4trace:configure.ac:42: -1- m4_pattern_allow([^GTK_CFLAGS$])
+m4trace:configure.ac:42: -1- m4_pattern_allow([^GTK_LIBS$])
+m4trace:configure.ac:42: -1- PKG_CHECK_EXISTS([gtk4], [pkg_cv_[]GTK_CFLAGS=`$PKG_CONFIG --[]cflags "gtk4" 2>/dev/null`
+		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
+m4trace:configure.ac:42: -1- PKG_CHECK_EXISTS([gtk4], [pkg_cv_[]GTK_LIBS=`$PKG_CONFIG --[]libs "gtk4" 2>/dev/null`
+		      test "x$?" != "x0" && pkg_failed=yes ], [pkg_failed=yes])
+m4trace:configure.ac:42: -1- _PKG_SHORT_ERRORS_SUPPORTED
+m4trace:configure.ac:46: -1- m4_pattern_allow([^HAVE_PQ$])
+m4trace:configure.ac:46: -1- m4_pattern_allow([^PQ_LIBS$])
+m4trace:configure.ac:46: -1- m4_pattern_allow([^PQ_LIBS$])
+m4trace:configure.ac:46: -1- m4_pattern_allow([^PQ_LIBS$])
+m4trace:configure.ac:59: -1- AM_CONDITIONAL([WITH_OPENSSL], [test "$HAVE_OPENSSL" = "yes"])
+m4trace:configure.ac:59: -1- m4_pattern_allow([^WITH_OPENSSL_TRUE$])
+m4trace:configure.ac:59: -1- m4_pattern_allow([^WITH_OPENSSL_FALSE$])
+m4trace:configure.ac:59: -1- _AM_SUBST_NOTMAKE([WITH_OPENSSL_TRUE])
+m4trace:configure.ac:59: -1- _AM_SUBST_NOTMAKE([WITH_OPENSSL_FALSE])
+m4trace:configure.ac:60: -1- AM_CONDITIONAL([WITH_ZLIB], [test "$HAVE_ZLIB" = "yes"])
+m4trace:configure.ac:60: -1- m4_pattern_allow([^WITH_ZLIB_TRUE$])
+m4trace:configure.ac:60: -1- m4_pattern_allow([^WITH_ZLIB_FALSE$])
+m4trace:configure.ac:60: -1- _AM_SUBST_NOTMAKE([WITH_ZLIB_TRUE])
+m4trace:configure.ac:60: -1- _AM_SUBST_NOTMAKE([WITH_ZLIB_FALSE])
+m4trace:configure.ac:61: -1- AM_CONDITIONAL([WITH_SQLITE3], [test "$HAVE_SQLITE3" = "yes"])
+m4trace:configure.ac:61: -1- m4_pattern_allow([^WITH_SQLITE3_TRUE$])
+m4trace:configure.ac:61: -1- m4_pattern_allow([^WITH_SQLITE3_FALSE$])
+m4trace:configure.ac:61: -1- _AM_SUBST_NOTMAKE([WITH_SQLITE3_TRUE])
+m4trace:configure.ac:61: -1- _AM_SUBST_NOTMAKE([WITH_SQLITE3_FALSE])
+m4trace:configure.ac:62: -1- AM_CONDITIONAL([WITH_MYSQL], [test "$HAVE_MYSQL" = "yes"])
+m4trace:configure.ac:62: -1- m4_pattern_allow([^WITH_MYSQL_TRUE$])
+m4trace:configure.ac:62: -1- m4_pattern_allow([^WITH_MYSQL_FALSE$])
+m4trace:configure.ac:62: -1- _AM_SUBST_NOTMAKE([WITH_MYSQL_TRUE])
+m4trace:configure.ac:62: -1- _AM_SUBST_NOTMAKE([WITH_MYSQL_FALSE])
+m4trace:configure.ac:63: -1- AM_CONDITIONAL([WITH_GTK], [test "$HAVE_GTK" = "yes"])
+m4trace:configure.ac:63: -1- m4_pattern_allow([^WITH_GTK_TRUE$])
+m4trace:configure.ac:63: -1- m4_pattern_allow([^WITH_GTK_FALSE$])
+m4trace:configure.ac:63: -1- _AM_SUBST_NOTMAKE([WITH_GTK_TRUE])
+m4trace:configure.ac:63: -1- _AM_SUBST_NOTMAKE([WITH_GTK_FALSE])
+m4trace:configure.ac:67: -1- m4_pattern_allow([^LIB@&t@OBJS$])
+m4trace:configure.ac:67: -1- m4_pattern_allow([^LTLIBOBJS$])
+m4trace:configure.ac:67: -1- AM_CONDITIONAL([am__EXEEXT], [test -n "$EXEEXT"])
+m4trace:configure.ac:67: -1- m4_pattern_allow([^am__EXEEXT_TRUE$])
+m4trace:configure.ac:67: -1- m4_pattern_allow([^am__EXEEXT_FALSE$])
+m4trace:configure.ac:67: -1- _AM_SUBST_NOTMAKE([am__EXEEXT_TRUE])
+m4trace:configure.ac:67: -1- _AM_SUBST_NOTMAKE([am__EXEEXT_FALSE])
+m4trace:configure.ac:67: -1- _AC_AM_CONFIG_HEADER_HOOK(["$ac_file"])
+m4trace:configure.ac:67: -1- _AM_OUTPUT_DEPENDENCY_COMMANDS
+m4trace:configure.ac:67: -1- AM_RUN_LOG([cd "$am_dirpart" \
       && sed -e '/# am--include-marker/d' "$am_filepart" \
         | $MAKE -f - am--depfiles])

@@ -603,6 +603,8 @@ WITH_MYSQL_FALSE
 WITH_MYSQL_TRUE
 WITH_SQLITE3_FALSE
 WITH_SQLITE3_TRUE
+WITH_ZLIB_FALSE
+WITH_ZLIB_TRUE
 WITH_OPENSSL_FALSE
 WITH_OPENSSL_TRUE
 PQ_LIBS
@@ -612,6 +614,8 @@ MYSQL_LIBS
 MYSQL_CFLAGS
 SQLITE3_LIBS
 SQLITE3_CFLAGS
+ZLIB_LIBS
+ZLIB_CFLAGS
 OPENSSL_LIBS
 OPENSSL_CFLAGS
 PKG_CONFIG_LIBDIR
@@ -742,6 +746,8 @@ PKG_CONFIG_PATH
 PKG_CONFIG_LIBDIR
 OPENSSL_CFLAGS
 OPENSSL_LIBS
+ZLIB_CFLAGS
+ZLIB_LIBS
 SQLITE3_CFLAGS
 SQLITE3_LIBS
 MYSQL_CFLAGS
@@ -1405,6 +1411,8 @@ Some influential environment variables:
               C compiler flags for OPENSSL, overriding pkg-config
   OPENSSL_LIBS 
               linker flags for OPENSSL, overriding pkg-config
+  ZLIB_CFLAGS C compiler flags for ZLIB, overriding pkg-config
+  ZLIB_LIBS   linker flags for ZLIB, overriding pkg-config
   SQLITE3_CFLAGS 
               C compiler flags for SQLITE3, overriding pkg-config
   SQLITE3_LIBS 
@@ -5190,6 +5198,77 @@ printf '%s\n' "yes" >&6; }
 fi
 
 pkg_failed=no
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for zlib" >&5
+printf %s "checking for zlib... " >&6; }
+
+if test -n "$ZLIB_CFLAGS"; then
+    pkg_cv_ZLIB_CFLAGS="$ZLIB_CFLAGS"
+ elif test -n "$PKG_CONFIG"; then
+    if test -n "$PKG_CONFIG" && \
+    { { printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$PKG_CONFIG --exists --print-errors \"zlib\""; } >&5
+  ($PKG_CONFIG --exists --print-errors "zlib") 2>&5
+  ac_status=$?
+  printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+  test $ac_status = 0; }; then
+  pkg_cv_ZLIB_CFLAGS=`$PKG_CONFIG --cflags "zlib" 2>/dev/null`
+		      test "x$?" != "x0" && pkg_failed=yes 
+else
+  pkg_failed=yes
+fi
+ else
+    pkg_failed=untried
+fi
+if test -n "$ZLIB_LIBS"; then
+    pkg_cv_ZLIB_LIBS="$ZLIB_LIBS"
+ elif test -n "$PKG_CONFIG"; then
+    if test -n "$PKG_CONFIG" && \
+    { { printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$PKG_CONFIG --exists --print-errors \"zlib\""; } >&5
+  ($PKG_CONFIG --exists --print-errors "zlib") 2>&5
+  ac_status=$?
+  printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+  test $ac_status = 0; }; then
+  pkg_cv_ZLIB_LIBS=`$PKG_CONFIG --libs "zlib" 2>/dev/null`
+		      test "x$?" != "x0" && pkg_failed=yes 
+else
+  pkg_failed=yes
+fi
+ else
+    pkg_failed=untried
+fi
+
+
+
+if test $pkg_failed = yes; then
+        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+        
+if $PKG_CONFIG --atleast-pkgconfig-version 0.20; then
+        _pkg_short_errors_supported=yes
+else
+        _pkg_short_errors_supported=no
+fi
+        if test $_pkg_short_errors_supported = yes; then
+                ZLIB_PKG_ERRORS=`$PKG_CONFIG --short-errors --print-errors --cflags --libs "zlib" 2>&1`
+        else
+                ZLIB_PKG_ERRORS=`$PKG_CONFIG --print-errors --cflags --libs "zlib" 2>&1`
+        fi
+        # Put the nasty error message in config.log where it belongs
+        echo "$ZLIB_PKG_ERRORS" >&5
+
+        as_fn_error $? "zlib is required for NNTP compression support" "$LINENO" 5
+elif test $pkg_failed = untried; then
+        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+        as_fn_error $? "zlib is required for NNTP compression support" "$LINENO" 5
+else
+        ZLIB_CFLAGS=$pkg_cv_ZLIB_CFLAGS
+        ZLIB_LIBS=$pkg_cv_ZLIB_LIBS
+        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf '%s\n' "yes" >&6; }
+        HAVE_ZLIB=yes
+fi
+
+pkg_failed=no
 { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for sqlite3" >&5
 printf %s "checking for sqlite3... " >&6; }
 
@@ -5502,6 +5581,14 @@ else
   WITH_OPENSSL_FALSE=
 fi
 
+ if test "$HAVE_ZLIB" = "yes"; then
+  WITH_ZLIB_TRUE=
+  WITH_ZLIB_FALSE='#'
+else
+  WITH_ZLIB_TRUE='#'
+  WITH_ZLIB_FALSE=
+fi
+
  if test "$HAVE_SQLITE3" = "yes"; then
   WITH_SQLITE3_TRUE=
   WITH_SQLITE3_FALSE='#'
@@ -5652,6 +5739,10 @@ Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${WITH_OPENSSL_TRUE}" && test -z "${WITH_OPENSSL_FALSE}"; then
   as_fn_error $? "conditional \"WITH_OPENSSL\" was never defined.
+Usually this means the macro was only invoked conditionally." "$LINENO" 5
+fi
+if test -z "${WITH_ZLIB_TRUE}" && test -z "${WITH_ZLIB_FALSE}"; then
+  as_fn_error $? "conditional \"WITH_ZLIB\" was never defined.
 Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${WITH_SQLITE3_TRUE}" && test -z "${WITH_SQLITE3_FALSE}"; then

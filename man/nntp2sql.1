@@ -47,19 +47,35 @@ do their work and stop without downloading articles.
 News server to connect to (default:
 .BR localhost ).
 .TP
+.BI \-\-provider " NAME"
+Use documented connection defaults for
+.BR easynews
+or
+.BR giganews ;
+Easynews selects
+.B news.easynews.com
+and a documented 60-connection ceiling; Giganews selects
+.B news.giganews.com
+and a documented 20-connection ceiling, although an individual account may allow only 10. Both presets
+prefer implicit TLS on port 563. Explicit host, port, SSL and STARTTLS options override the preset.
+.TP
 .BI \-\-port " PORT"
 Server port (default 563 with
 .BR \-\-ssl ,
-otherwise 119).
+otherwise 119). For the documented presets, 563 and 443 are implicit TLS ports; 119, 80 and 23 are
+plaintext NNTP ports. An explicit plaintext port is not combined with implicit TLS.
 .TP
 .B \-\-ssl
-Encrypt the whole connection with TLS from the start.
+Encrypt the whole connection with TLS from the start. Use an implicit-TLS port such as 563 or 443.
 .TP
 .B \-\-starttls
 Connect in plain text, then upgrade to TLS with the STARTTLS command.
 .TP
 .BI \-\-user " USER" "\fR, \fB\-\-pass\fI PASS"
 Authentication. Both must be given together.
+.PP
+After authentication the client requests server capabilities automatically. It uses OVER when available,
+falls back to XOVER, and only requests DEFLATE compression when the server advertises it.
 .SS Database
 .TP
 .BI \-\-db\-type " TYPE"
@@ -85,8 +101,11 @@ Newsgroup to fetch, for example
 .BR alt.binaries.sounds.lossless.jazz .
 .TP
 .BR \-\-headers\-only ", " \-\-xover
-Fetch headers in bulk with XOVER, in batches of up to 500 articles. Much faster. Without it, each
-article's full header is requested individually with HEAD.
+Fetch overview headers. The client uses standard OVER when advertised and falls back to XOVER otherwise.
+Requests contain up to 500 article numbers by default and are distributed across the parallel worker
+connections. The range can be changed with
+.BR \-\-batch-size .
+Without this option, each article's full header is requested individually with HEAD.
 .TP
 .BI \-\-limit " N"
 Fetch only the newest
@@ -124,7 +143,20 @@ articles are taken going forward from that point; with
 the run starts at the later of the two.
 .TP
 .BI \-\-threads " N"
-Parallel server connections, 1\-64 (default 16). Stay within your provider's connection limit.
+Parallel persistent server connections, 1\-64 (default 16). Ranges are assigned to workers concurrently.
+The Easynews preset clamps this to 60 and the Giganews preset clamps it to 20; an account may allow fewer.
+.TP
+.BI \-\-batch-size " N"
+Article numbers per OVER/XOVER request in headers-only mode, 1\-500 (default 500). Use 1 for one request
+per worker at a time. Larger ranges normally reduce protocol round trips and are faster.
+.TP
+.B \-\-compress
+After TLS and authentication, request standard NNTP COMPRESS DEFLATE when the server advertises it.
+If the server does not advertise compression or rejects it, the client continues uncompressed. This is
+generic NNTP compression; neither supported provider documents a separate gzip-header command.
+.TP
+.B \-\-no-compress
+Do not request NNTP compression. Useful for troubleshooting a server or comparing wire throughput.
 .TP
 .BI \-\-retries " N"
 Reconnect attempts for a failed request, 0\-10 (default 3).
@@ -315,6 +347,8 @@ Config file keys:
 .BR progress_width ,
 .BR threads ,
 .BR retries .
+The provider preset, batch size and compression switches are command-line settings and are not written
+to the legacy config-file or database-settings formats.
 .SH DATABASE SCHEMA
 Three tables are created if missing. The options table is named after the database, so several
 databases on one server each keep their own.
@@ -433,8 +467,9 @@ Database connection, schema or statement failure.
 .B 30
 Runtime error, or a download that finished with failed requests or writes.
 .PP
-Pressing Ctrl+C stops cleanly: workers finish their current request, everything stored so far is kept,
-and the exit status is 130.
+Pressing Ctrl+C requests a clean stop: workers finish their current request, periodic transaction commits
+preserve stored progress, and the exit status is 130. If a network or database driver remains blocked,
+the process force-exits after two seconds so it cannot remain stuck in a join.
 .SH FILES
 .TP
 .B ~/.config/nntp2sql/nntp2sql.conf
@@ -470,6 +505,20 @@ to begin where articles still exist.
 locates its start by binary search on article dates, so it assumes dates rise roughly with article
 numbers. A few badly dated posts can shift the start slightly. It needs the server's XOVER command, and
 an article that cannot be read during the search is treated as older than the date.
+.IP \(bu 2
+Header mode negotiates server capabilities and prefers standard
+.BR OVER ,
+falling back to legacy
+.BR XOVER .
+Some providers may return sparse ranges or fewer rows than the requested numeric range; this is normal.
+.IP \(bu 2
+.B \-\-compress
+only enables RFC 8054 DEFLATE when the server advertises it. It reduces wire bytes but does not guarantee
+faster server-side header generation, and it is not a provider-specific gzip-header facility.
+.IP \(bu 2
+Database writes are serialized because the configured database connection and prepared statements are
+shared by workers. Transactions are committed periodically and at group completion to reduce commit
+overhead without keeping a whole large group uncommitted.
 .IP \(bu 2
 Some servers number articles sparsely, so a group's stored article count (and
 .BR \-\-list\-groups

@@ -39,6 +39,9 @@ struct NewsFile {
     const char *group; /* interned in NewsCatalog.groups */
     guint total, parts_count;
     gboolean ambiguous, queued;
+    guint64 size; /* decoded file size when a download has completed */
+    double progress; /* current download progress, 0.0 to 1.0 */
+    gboolean downloading;
     GTree *parts; /* part number -> borrowed NewsArticle */
     double elapsed;
 };

@@ -6,8 +6,8 @@ GTK4 viewers. Everything is plain C and builds on macOS, Linux and BSD.
 | Program | What it is |
 |---|---|
 | `nntp2sql` | Command-line downloader: NNTP server → SQLite / MySQL / MariaDB / PostgreSQL |
-| `isotope-viewer` | GTK4 browser for the stored articles and yEnc files: opens by group, threaded text articles, article windows with images, replies, file downloads |
-| `hydrogen-group-viewer` | GTK4 browser for the `groups` table: every newsgroup, filterable and sortable |
+| `isotope-viewer` | GTK4 article and yEnc reader with group browsing, threaded text posts, separate article windows, replies, and a bottom download manager |
+| `hydrogen-group-viewer` | GTK4 group catalog reader for the `groups` table, with filtering and sortable name/count/range columns |
 
 Run `nntp2sql` with no arguments for the complete, always-current option reference. Man pages:
 `nntp2sql(1)`, `isotope-viewer(1)`, `hydrogen-group-viewer(1)`.
@@ -16,12 +16,17 @@ Run `nntp2sql` with no arguments for the complete, always-current option referen
 
 **Downloading**
 - NNTP over implicit TLS (`--ssl`) or STARTTLS, optional authentication
+- Provider presets: `--provider easynews` or `--provider giganews` (custom `--host`/`--port` override them)
 - Parallel connections (16 by default, up to 64), automatic reconnect and retry, live progress bar
-- Two modes: `--headers-only` (bulk XOVER, much faster) or full HEAD per article
+- Two modes: `--headers-only` (parallel OVER/XOVER overview ranges) or full HEAD per article
 - `--limit N` for the newest N articles, `--articles N` for exactly N stored,
   `--since MMDDYYYY` to start at the first article posted on or after a date,
-  `--resume` to continue from the last article already stored for the group
-- Clean Ctrl+C: everything stored so far is kept
+  `--resume` to continue from the last article already stored for the group,
+  `--batch-size N` to control headers per parallel XOVER request (1–500, default 500; use 1 for
+  one request per worker),
+  `--compress` to negotiate standard NNTP DEFLATE compression when advertised
+- Clean Ctrl+C: workers unwind normally; stored progress is committed, with a two-second forced-exit
+  fallback if a network or database driver cannot be interrupted
 - Bounded memory on huge groups (the work queue is built in windows, not for the whole group at once)
 
 **Storage**
@@ -47,27 +52,27 @@ Run `nntp2sql` with no arguments for the complete, always-current option referen
 - HTML export of one group or a list of groups
 - Viewers detect nntp2sql databases (`news0`, `news1`, ...) automatically and start with connection
   strings that work on a default local MySQL, PostgreSQL or SQLite
-- isotope-viewer loads only the group list on open and one group's articles when you choose it; text articles
-  are shown as threads; Read article opens a window with the text and any image, from which you can reply
+- isotope-viewer is the article and yEnc reader with threaded text posts, separate article windows, replies,
+  and a bottom download manager; hydrogen-group-viewer is the sortable group catalog reader
 
 ## Requirements
 
 - Tooling: Autotools (`autoconf`, `automake`, `libtool`), `pkg-config`, a C11 compiler.
-- Core libraries: `openssl`, `sqlite3`, `mysqlclient` (MariaDB/MySQL), optional `libpq` (PostgreSQL;
-  the viewers load it at run time if present).
+- Core libraries: `openssl`, `zlib`, `sqlite3`, `mysqlclient` (MariaDB/MySQL), optional `libpq`
+  (PostgreSQL; the viewers load it at run time if present). zlib is required for NNTP DEFLATE support.
 - Viewer libraries (GTK4): `gtk4`, `glib2`, `pango`, `harfbuzz`, `gdk-pixbuf2`, `cairo`, `graphene`, and
-  zlib.
+  zlib (also used by the NNTP downloader for `--compress`).
 
 macOS (Homebrew)
 ```sh
 brew install autoconf automake libtool pkg-config \
-             openssl@3 sqlite mysql gtk4 pango harfbuzz gdk-pixbuf cairo graphene libpq
+             openssl@3 zlib sqlite mysql gtk4 pango harfbuzz gdk-pixbuf cairo graphene libpq
 ```
 
 Debian/Ubuntu
 ```sh
 sudo apt-get install -y build-essential autoconf automake libtool pkg-config \
-    libssl-dev libsqlite3-dev libmysqlclient-dev libpq-dev \
+    libssl-dev zlib1g-dev libsqlite3-dev libmysqlclient-dev libpq-dev \
     libgtk-4-dev libglib2.0-dev libpango1.0-dev libharfbuzz-dev \
     libgdk-pixbuf-2.0-dev libcairo2-dev libgraphene-1.0-dev
 ```
@@ -120,9 +125,9 @@ Run `./nntp2sql` for descriptions and defaults of every switch.
 
 | Area | Options |
 |---|---|
-| News server | `--host` `--port` `--ssl` `--starttls` `--user` `--pass` |
+| News server | `--provider` `--host` `--port` `--ssl` `--starttls` `--user` `--pass` `--compress` `--no-compress` |
 | Database | `--db-type` `--db-name` `--db-host` `--db-port` `--db-user` `--db-pass` |
-| What to fetch | `--group` `--headers-only`/`--xover` `--limit` `--articles`/`--count`/`--max-articles`/`-n` `--since`/`--from-date` `--resume`/`--continue`/`--from-last` `--threads` `--retries` `--upsert` `--update-only`/`--no-upsert` |
+| What to fetch | `--group` `--headers-only`/`--xover` `--limit` `--articles`/`--count`/`--max-articles`/`-n` `--since`/`--from-date` `--resume`/`--continue`/`--from-last` `--threads` `--batch-size` `--retries` `--upsert` `--update-only`/`--no-upsert` |
 | Groups and maintenance | `--list-groups`/`--all-groups` `--remove-duplicates`/`--dedupe` `--export-html` `--export-html-out` `--group-list` |
 | Creating a database | `--init-db` `--create-db` `--skeleton-db`/`--create-skeleton-db` |
 | Configuration | `--save-config` `--save-config-db` `--load-config`/`--read-config` `--load-config-db`/`--read-config-db` `--confirm-db-defaults`/`--ask-db-defaults` `--no-config` `--conf` `--write-conf` |
@@ -225,25 +230,29 @@ Connection strings, by backend: SQLite takes a file (or a folder of files); MySQ
 `nntp2sql.db`, `127.0.0.1,nntp2sql,root,,3306`, `127.0.0.1,nntp2sql,postgres,,5432`. If the default
 database is not there, the first nntp2sql database found is opened instead.
 
-**isotope-viewer** opens quickly: it loads only the *list of groups* and holds no articles until you choose
-one (**Select a group to load...** is the first dropdown entry; "All groups" loads everything and is slow on
-large databases).
+### isotope-viewer
 
-- **Modes:** Files / Articles / **Text articles**. Text articles shows only text posts as *threads*: each
-  reply sits under the post it answers (from the `References` header), indented and marked with an arrow.
-- **Hide text articles** (Articles mode) and **Hide incomplete files** filter the list; search covers subject,
-  author, group, date, Message-ID and more.
-- **Read article** opens the article in its own window: headers, text, and any image it carries (a base64
-  MIME attachment or an inline yEnc body, checksum-verified) with zoom, fit and Save image.
-- **Reply** (in that window) opens an editor with the original quoted and the `References` chain built for
-  you. Press **Post** and confirm: the reply is sent with NNTP POST through the server in the main window.
-  Posting is public and cannot be undone, so a confirmation always appears first.
-- **View image** shows an image file in the same article window; **Save viewed images** keeps a copy.
-- Queue and download files (parts are assembled and verified against sizes and CRC32; existing files are never
-  overwritten), and **Auto-load text articles** to see a post's body in the details pane as you select it.
+Isotope is the article and file reader for data collected by `nntp2sql`. It opens quickly by loading only the
+group list; choose a group to load its articles, or choose **All groups** when the database is small enough to
+hold everything in memory.
 
-**hydrogen-group-viewer** shows every row of the `groups` table with its estimated article count and
-first/last article numbers. Fill it with `nntp2sql --list-groups`.
+- **Files** lists yEnc files grouped from their parts; **Articles** lists individual posts; **Text articles**
+  shows text posts as `References`-based discussion threads.
+- Search covers subject, filename, poster, group, date, Message-ID, article number, status, and queue state.
+  Incomplete or ambiguous yEnc files can be hidden.
+- Double-click a post, or choose **Read article**, to open a separate reader window. It displays article
+  headers and content, extracts supported MIME or inline yEnc images, provides zoom and Save image controls,
+  and supports quoted replies through NNTP POST.
+- Checking a file adds it to the bottom **Download Manager**; unchecking removes it. The manager shows every
+  queued/downloaded file, per-file progress, poster/date/size/state, sorting, stop, remove, delete, and clear
+  controls. Downloads are assembled and verified by size and CRC32 and never overwrite an existing file.
+
+### hydrogen-group-viewer
+
+Hydrogen is the lightweight group catalog reader. It lists every row in the database's `groups` table with the
+group name, estimated article count, first article number, and last article number. Populate that table with
+`nntp2sql --list-groups`, then use Hydrogen to filter group names and sort any column. It is useful for choosing
+which groups to load in Isotope and for checking whether a server's group list was imported successfully.
 
 ## Application icons
 
@@ -274,13 +283,30 @@ cannot be used there for the Dock, which is why the macOS path is separate.
 
 ## How downloading works
 
-Work is split into batches held in a queue; each worker thread owns its own NNTP connection and database
-writes are serialized. `--headers-only` requests XOVER batches (up to 500 articles); otherwise HEAD is
-requested for each article number. Neither mode downloads article bodies. The queue is expanded one
-window at a time, so even a group spanning billions of article numbers starts immediately and uses a
-small, constant amount of memory. Connections have a 10-second connect timeout and a 15-second I/O
-timeout. Missing or expired articles are counted separately; failed requests or database writes make the
-exit code 30.
+Work is split into bounded ranges. Each worker owns one persistent NNTP connection, negotiates server
+capabilities, optionally enables `COMPRESS DEFLATE`, and repeatedly claims the next range. In
+`--headers-only` mode the client prefers standards-based `OVER` and falls back to legacy `XOVER`; the
+default range is 500 article numbers, so 16 workers can keep 16 range requests in flight. Set
+`--batch-size 1` when you specifically need one request per worker at a time, or lower the value when a
+provider responds poorly to large ranges. The client never assumes that every article number exists: a
+range may return fewer rows than its numeric width.
+
+Network work and SQL work are deliberately separated by the worker mutex. Workers continue fetching
+while one worker performs the serialized database write, and writes are grouped in transactions. A
+transaction is committed every 1,000 stored rows and again when the group finishes, reducing commit
+overhead while preserving progress if the process is interrupted. Neither header mode downloads article
+bodies. The queue expands one bounded window at a time, so groups spanning billions of article numbers
+do not require a queue entry for every article. Connections have a 10-second connect timeout and a
+15-second I/O timeout. Missing or expired articles are counted separately; failed requests or database
+writes make the exit code 30.
+
+Provider presets use the documented NNTP endpoints: Easynews uses `news.easynews.com`, implicit TLS on
+port 563, and clamps the worker count to 60; Giganews uses `news.giganews.com`, implicit TLS on port 563,
+and clamps the worker count to 20 (the account may allow only 10). Use `--port 443` when a provider or
+network path performs better there. Explicit `--host`, `--port`, `--ssl`, and `--starttls` settings take
+precedence over a preset. `--compress` is standards-based NNTP DEFLATE, enabled only when the server
+advertises it; neither provider documents a separate gzip-header command. Compression reduces transferred
+header bytes but does not make the provider generate article metadata faster.
 
 ## Known issues and limits
 

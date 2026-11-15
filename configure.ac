@@ -36,6 +36,7 @@ fi
 
 # Libraries (pkg-config)
 PKG_CHECK_MODULES([OPENSSL],[openssl],[HAVE_OPENSSL=yes],[HAVE_OPENSSL=no])
+PKG_CHECK_MODULES([ZLIB],[zlib],[HAVE_ZLIB=yes],[AC_MSG_ERROR([zlib is required for NNTP compression support])])
 PKG_CHECK_MODULES([SQLITE3],[sqlite3],[HAVE_SQLITE3=yes],[HAVE_SQLITE3=no])
 PKG_CHECK_MODULES([MYSQL],[mysqlclient],[HAVE_MYSQL=yes],[HAVE_MYSQL=no])
 PKG_CHECK_MODULES([GTK],[gtk4],[HAVE_GTK=yes],[HAVE_GTK=no])
@@ -56,6 +57,7 @@ AS_IF([test "x$with_postgres" = "xyes"], [
 
 # Conditionals
 AM_CONDITIONAL([WITH_OPENSSL],[test "$HAVE_OPENSSL" = "yes"])
+AM_CONDITIONAL([WITH_ZLIB],[test "$HAVE_ZLIB" = "yes"])
 AM_CONDITIONAL([WITH_SQLITE3],[test "$HAVE_SQLITE3" = "yes"])
 AM_CONDITIONAL([WITH_MYSQL],[test "$HAVE_MYSQL" = "yes"])
 AM_CONDITIONAL([WITH_GTK],[test "$HAVE_GTK" = "yes"])
