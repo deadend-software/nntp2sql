@@ -77,5 +77,4 @@ man_MANS = man/nntp2sql.1
 if BUILD_VIEWER
 man_MANS += man/isotope-viewer.1 man/hydrogen-group-viewer.1
 endif
-dist_man_MANS = man/nntp2sql.1 man/isotope-viewer.1 man/hydrogen-group-viewer.1
 EXTRA_DIST = README README.md configure.ac man/nntp2sql.1 man/isotope-viewer.1 man/hydrogen-group-viewer.1 src/export_html.c src/db.h gui/viewer.c gui/group_viewer.c gui/catalog.h gui/transfer.h gui/yenc.h gui/article.h gui/icon.h icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc
