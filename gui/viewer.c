@@ -522,13 +522,13 @@ static void selection_changed(GtkSelectionModel *model, guint position, guint n_
     char *text;
     if (file) {
         char *state = file_state(file);
-        text = g_strdup_printf("%s%s\nGroup: %s\nAuthor: %s\nQueued: %s\n%s\nDownload time: %.2f seconds\nSaved file: %s\n\nFile grouping is inferred from subjects. Body sizes, ranges, filenames and checksums are verified during download.",
+        text = g_strdup_printf("%s%s\nGroup: %s\nAuthor: %s\nQueued: %s\n%s\nDownload time: %.2f seconds\nSaved file: %s\n\nFile grouping is inferred from subjects. Each available part is verified. Missing ranges are zero-filled in a partial file for PAR2/PAR3 repair.",
             header_prefix, file->title, file->group, file->author, file->queued ? "Yes" : "No",
             state, file->elapsed, file->saved_path ? file->saved_path : "Not downloaded");
         g_free(state);
     } else if (article->file) {
         char *state = file_state(article->file);
-        text = g_strdup_printf("%s%s\nFrom: %s\nDate: %s\nGroup: %s\nArticle: #%" G_GINT64_FORMAT "\nMessage-ID: %s\nQueued: %s\nFile status: %s\nDownload time: %.2f seconds\nSaved file: %s\n\nyEnc part (%u/%u) — check the box or choose Download file / queue to fetch and verify the assembled file.",
+        text = g_strdup_printf("%s%s\nFrom: %s\nDate: %s\nGroup: %s\nArticle: #%" G_GINT64_FORMAT "\nMessage-ID: %s\nQueued: %s\nFile status: %s\nDownload time: %.2f seconds\nSaved file: %s\n\nyEnc part (%u/%u) — check the box or choose Download file / queue to assemble available parts.",
             header_prefix, article->subject, article->author, article->date, article->group, article->number, article->message,
             article->file->queued ? "Yes" : "No", state, article->file->elapsed,
             article->file->saved_path ? article->file->saved_path : "Not downloaded",
@@ -1790,7 +1790,7 @@ static GPtrArray *collect_target_files(App *app, gboolean *had_incomplete, gbool
     if (!app->catalog) return NULL;
     GPtrArray *files = g_ptr_array_new();
     if (single_file) {
-        if (file_has_headers(single_file)) g_ptr_array_add(files, single_file);
+        if (file_has_parts(single_file)) g_ptr_array_add(files, single_file);
         else *had_incomplete = TRUE;
         return files;
     }
@@ -1798,7 +1798,7 @@ static GPtrArray *collect_target_files(App *app, gboolean *had_incomplete, gbool
     for (guint i = 0; i < app->catalog->files->len; ++i) {
         NewsFile *f = g_ptr_array_index(app->catalog->files, i);
         if (f->queued) {
-            if (file_has_headers(f)) {
+            if (file_has_parts(f)) {
                 g_hash_table_add(seen, f);
                 g_ptr_array_add(files, f);
             } else *had_incomplete = TRUE;
@@ -1817,7 +1817,7 @@ static GPtrArray *collect_target_files(App *app, gboolean *had_incomplete, gbool
             if (row) {
                 NewsFile *f = row->file ? row->file : (row->article ? row->article->file : NULL);
                 if (f && !g_hash_table_contains(seen, f)) {
-                    if (file_has_headers(f)) {
+                    if (file_has_parts(f)) {
                         g_hash_table_add(seen, f);
                         g_ptr_array_add(files, f);
                     } else *had_incomplete = TRUE;
@@ -2011,13 +2011,14 @@ static void manager_row_update(App *app, ViewerManagerRow *row) {
     gboolean queued = f->queued;
     gboolean failed = f->status && g_str_has_prefix(f->status, "Incomplete — ");
     gboolean downloaded = f->saved_path != NULL;
+    gboolean partial = f->status && g_str_has_prefix(f->status, "Saved partial — ");
     const char *error_status = f->status;
     char *size = format_file_size(f->size);
     char *article = NULL;
     NewsArticle *a = file_first_article(f);
     article = a ? g_strdup_printf("#%" G_GINT64_FORMAT " (%u/%u)", a->number, f->parts_count, f->total) : g_strdup("—");
     const char *state = downloading ? "Downloading" : failed ? "Failed" :
-                        queued ? "Queued" : downloaded ? "Downloaded" :
+                        queued ? "Queued" : partial ? "Partial" : downloaded ? "Downloaded" :
                         error_status ? error_status : "Idle";
     gtk_label_set_text(GTK_LABEL(row->subject), f->title);
     gtk_label_set_text(GTK_LABEL(row->article), article);
@@ -2035,7 +2036,7 @@ static void manager_row_update(App *app, ViewerManagerRow *row) {
     else if (failed)
         progress_text = g_strdup("Failed");
     else if (downloaded)
-        progress_text = g_strdup("Downloaded");
+        progress_text = g_strdup(partial ? "Saved partial" : "Downloaded");
     else
         progress_text = g_strdup(queued ? "Queued" : "Idle");
     gtk_progress_bar_set_text(GTK_PROGRESS_BAR(row->progress), progress_text);

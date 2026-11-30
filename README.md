@@ -242,6 +242,52 @@ and `_` are kept in the name). Databases made by older versions stored them in o
 the first time `nntp2sql` opens such a database it copies those rows into the new table (the old table is left
 in place), and the viewers read the old table whenever the new one is empty.
 
+## Database performance
+
+There is no universal set of database tweaks: measure the actual import and viewer workload, change one
+setting at a time, and compare on a backup or test copy. MySQL, MariaDB and PostgreSQL settings are normally
+changed in the server configuration; SQLite PRAGMAs apply to a particular database or connection. These
+settings are not changed automatically by `nntp2sql`. On a machine running both the database and Isotope,
+leave memory and disk bandwidth for the viewer, the operating system and other applications.
+
+**MySQL / MariaDB**
+- `innodb_buffer_pool_size` is usually the most important InnoDB memory setting. Size it for the frequently
+  used table and index working set. Around 50–70% of RAM is only a starting point for a dedicated database
+  server; on a shared machine, use less and watch for swapping and memory pressure.
+- Monitor buffer-pool reads, disk I/O, redo/checkpoint activity and slow queries with Performance Schema
+  and the `sys` schema. Use `EXPLAIN` for slow statements before adding indexes; the existing
+  `(group_name, artnum)` index supports group/article lookups, and redundant indexes add write cost.
+- On write-heavy imports, review `innodb_redo_log_capacity`, storage latency and (where appropriate)
+  `innodb_io_capacity`. Relaxing `innodb_flush_log_at_trx_commit` or setting `sync_binlog` below 1 can
+  improve throughput but weakens crash durability and can lose recent commits; keep durable settings
+  unless that trade-off is explicitly acceptable. Names and behavior vary by MySQL/MariaDB version.
+- Percona Monitoring and Management (PMM) and Percona Toolkit can help identify bottlenecks; they are
+  diagnostic tools, not automatic speed-ups. ProxySQL can help with connection pooling/routing in some
+  deployments, but adds another service to operate. More `--threads` increases NNTP concurrency, not
+  parallel SQL writes; the application's database writes are serialized and batched.
+
+**PostgreSQL**
+- As initial estimates, `shared_buffers` is often around 20–25% of RAM, while `effective_cache_size`
+  describes (but does not allocate) memory available to PostgreSQL and the operating-system cache.
+- Set `work_mem` cautiously: it can be used by multiple sort/hash operations per query and by concurrent
+  queries, so a large value can multiply into high memory use. Tune `max_wal_size`, checkpoint settings
+  and autovacuum from observed workload and server metrics rather than copying another server's values.
+- Use `EXPLAIN (ANALYZE, BUFFERS)` to diagnose query plans and `pg_stat_statements` to find expensive
+  queries. `auto_explain` can capture slow plans; PgBouncer can help workloads with frequent connection
+  setup, but neither an extension nor a pooler fixes slow disk or poor query plans.
+
+**SQLite**
+- Keep the database on a local disk, add only indexes needed by real queries, and use transactions for
+  batches of writes. `PRAGMA optimize` can refresh planner statistics. WAL mode can let readers coexist
+  better with a writer, but SQLite still allows only one writer at a time and WAL is unsuitable for many
+  network filesystems.
+- `busy_timeout`, `cache_size` and `mmap_size` may help particular workloads, at a cost in wait time or
+  memory. Changing `synchronous` can trade durability for speed; understand the risk before lowering it.
+  SQLite extensions such as FTS5 are useful for specific features, not general-purpose acceleration.
+
+Back up first, check the documentation for your exact database version, and benchmark with representative
+header imports and viewer loads. There is no exhaustive or universally beneficial list of tuning options.
+
 ## Viewers
 
 ```sh
@@ -366,9 +412,9 @@ header bytes but does not make the provider generate article metadata faster.
 - **PostgreSQL** is the least exercised backend, and `--init-db` cannot create a PostgreSQL database.
 - **Early exits.** `--write-conf` and `--save-config` (without `--save-config-db`) exit before
   contacting any server or database.
-- **Incomplete files are not saved.** isotope-viewer saves a yEnc file only when every part is in the database
-  *and* still on the server and the decoded sizes and CRC32 verify. With a missing part it refuses the file with
-  a message and writes nothing (no partial file is left behind).
+- **Partial yEnc files.** isotope-viewer can save verified available parts when article headers or server
+  parts are missing. It writes the original filename and declared size, with missing ranges zero-filled for
+  PAR2/PAR3 repair. Ambiguous parts, corrupt data and cancelled downloads are not published.
 - **isotope-viewer.** Loads one group's articles at a time (choosing "All groups" loads everything into
   memory); the spam filter is a heuristic and can hide wanted posts; threads use only the `References` header
   and only in Text articles mode; only the first image of

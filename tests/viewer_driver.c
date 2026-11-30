@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
         GPtrArray *queue = g_ptr_array_new();
         for (guint i = 0; i < c->files->len; ++i) {
             NewsFile *f = g_ptr_array_index(c->files, i);
-            if (file_has_headers(f)) {
+            if (file_has_parts(f)) {
                 f->queued = TRUE;
                 g_ptr_array_add(queue, f);
             }
@@ -231,10 +231,12 @@ int main(int argc, char **argv) {
     TransferProgress progress = {0}; g_mutex_init(&progress.mutex);
     CancelRequest request = {cancel, argc > 8 ? (guint)atoi(argv[8]) : 0};
     GThread *thread = request.delay ? g_thread_new("cancel", cancel_later, &request) : NULL;
-    char *path = download_file(g_ptr_array_index(c->files, 0), &s, &progress, cancel, &error, FALSE, NULL);
+    gboolean partial = FALSE;
+    char *path = download_file(g_ptr_array_index(c->files, 0), &s, &progress, cancel, &error,
+                               FALSE, NULL, &partial);
     if (thread) g_thread_join(thread);
     int result = path ? 0 : 1;
-    if (path) g_print("SAVED %s\n", path);
+    if (path) g_print("%s %s\n", partial ? "SAVED PARTIAL" : "SAVED", path);
     else g_printerr("%s\n", error ? error->message : "unknown failure");
     g_free(path); g_clear_error(&error); g_mutex_clear(&progress.mutex);
     settings_clear(&s); catalog_free(c); g_object_unref(cancel);

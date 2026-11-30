@@ -59,6 +59,20 @@ Click to sort by name, article count, first or last article number.
 .PP
 Loading runs in the background, so the window stays responsive with lists of over 100,000 groups.
 The table is informational: Hydrogen does not download article headers or modify the database.
+.SH DATABASE PERFORMANCE
+Loading a large group list can be limited by database query plans, storage, memory or competition with
+simultaneous header imports. MySQL/MariaDB users can review
+.B innodb_buffer_pool_size
+against the active data and index working set; PostgreSQL users can review
+.B shared_buffers
+and
+.B effective_cache_size
+while accounting for concurrent memory use. SQLite users can consider local storage and WAL mode, noting
+that SQLite still allows only one writer. No single setting or add-on improves every workload. See the
+.B "DATABASE PERFORMANCE"
+section of
+.BR nntp2sql (1)
+for tuning, monitoring and durability guidance.
 .SH BUGS AND LIMITATIONS
 .IP \(bu 2
 The article count is an estimate (last \- first + 1) until headers have been downloaded for a group,

@@ -419,6 +419,80 @@ place), and the viewers still read the old table when the new one is empty.
 Text is stored as UTF-8. Header bytes that are not valid UTF-8 are converted assuming Windows-1252,
 so subjects from older newsreaders (a Latin-1 middle dot, curly quotes) are stored instead of being
 rejected by the database.
+.SH DATABASE PERFORMANCE
+There is no universally best configuration. Benchmark representative imports and viewer loads, change one
+setting at a time, and consult the documentation for the installed database version. These settings are
+not modified automatically by
+.BR nntp2sql .
+If the database and Isotope share a machine, leave enough memory and disk bandwidth for both applications
+and the operating system.
+.SS MySQL / MariaDB
+.PP
+.B innodb_buffer_pool_size
+is usually the most important InnoDB memory setting. Size it for the active table and index working set.
+About 50\-70% of RAM is only a starting point for a dedicated database server; use less on a shared machine
+and watch for swapping and memory pressure.
+.PP
+Use Performance Schema and the
+.B sys
+schema to inspect buffer-pool reads, disk I/O, redo/checkpoint activity and slow queries. Use
+.B EXPLAIN
+before adding indexes. The existing
+.B (group_name, artnum)
+index supports group/article lookups; extra indexes increase write cost. For write-heavy imports, review
+redo-log capacity and storage latency. Relaxing
+.B innodb_flush_log_at_trx_commit
+or setting
+.B sync_binlog
+below 1 can improve throughput but weakens crash durability and can lose recent commits. Keep durable
+settings unless that trade-off is acceptable; setting names and behavior differ by version. Percona
+Monitoring and Management and Percona Toolkit can aid diagnosis but are not automatic speed-ups.
+ProxySQL can help with connection pooling/routing in some deployments, but adds another service to
+operate. More
+.B \-\-threads
+increases NNTP concurrency, not SQL write parallelism; database writes are serialized and batched.
+.SS PostgreSQL
+.PP
+As starting estimates,
+.B shared_buffers
+is often around 20\-25% of RAM.
+.B effective_cache_size
+describes memory available to PostgreSQL and the operating-system cache; it does not allocate memory.
+Set
+.B work_mem
+cautiously because each query may use it for multiple sort/hash operations and concurrent queries multiply
+the total. Tune
+.B max_wal_size ,
+checkpoints and autovacuum from observed workload rather than copying another server.
+.PP
+Use
+.B "EXPLAIN (ANALYZE, BUFFERS)"
+and the
+.B pg_stat_statements
+extension to locate expensive queries.
+.B auto_explain
+can log slow plans. PgBouncer can reduce connection setup overhead in high-connection workloads, but
+extensions and poolers do not fix slow storage or poor query plans.
+.SS SQLite
+.PP
+Keep the database on local storage, use transactions for batches, and add only indexes needed by real
+queries. Run
+.B PRAGMA optimize
+to refresh planner statistics. WAL mode can improve reader/writer coexistence, but SQLite still permits
+only one writer at a time and WAL may not be suitable for network filesystems.
+.PP
+.B busy_timeout
+,
+.B cache_size
+and
+.B mmap_size
+may help specific workloads at the cost of waiting time or memory.
+.B synchronous
+controls durability as well as speed; understand the data-loss risk before weakening it. SQLite extensions
+such as FTS5 serve particular features and are not general-purpose accelerators.
+.PP
+Back up before tuning and measure after each change. These examples are starting points, not an exhaustive
+or universally beneficial list.
 .SH EXAMPLES
 Newest 5000 articles of a group into a local SQLite file:
 .PP

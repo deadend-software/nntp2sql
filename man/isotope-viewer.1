@@ -138,10 +138,10 @@ count across the files; a single selected file uses that count across its parts.
 .TP
 .B Download file / queue, Download to...
 Fetch the chosen files into the Save to folder (or a folder you pick). Each file is assembled from its
-parts and checked against the decoded sizes and CRC32 before it is published. Existing files are never
-overwritten. A file is saved only when it is complete: if a part's header is missing from the database, or a
-part is no longer on the server, the file is refused with a message and nothing is written; incomplete files
-are never saved partly.
+available parts and each part is checked against its decoded size and CRC32 before publication. If headers
+or server articles are missing, verified ranges are saved at the declared file size, with gaps zero-filled
+for PAR2/PAR3 repair; the manager labels the output partial. Ambiguous parts, corrupt data and cancelled
+downloads are not published. Existing files are never overwritten.
 .TP
 .B Download manager
 The bottom panel of the main window shows the queued-file count, live progress, and controls to start queued
@@ -151,10 +151,10 @@ highlighted queued item; Download queued files starts the full queue. The manage
 item from the queue, delete a downloaded file, or clear the queue. Clear queue cancels active work and removes
 all pending items; Stop download cancels the active transfer but leaves other queued items available to retry.
 The progress display reports decoded bytes, transfer rate, elapsed time and active/configured workers; each
-file is shown as one continuous download and is published only after complete verification. Failed files and
-their NNTP/server error messages are listed in a separate window. The manager owns the threaded file-download
-queue; its operation is independent of article reading and database header loading. Partial staging data is
-discarded automatically when a transfer stops or fails.
+file is published only after its available parts are verified. Failed files and their NNTP/server error
+messages are listed in a separate window. The manager owns the threaded file-download queue; its operation
+is independent of article reading and database header loading. Partial staging data is discarded
+automatically when a transfer stops or fails.
 .TP
 .B Read article
 Opens the selected article in its own window (see ARTICLE WINDOW). The selection may be any article; in Files
@@ -181,6 +181,20 @@ window. A file already saved this session opens without downloading again.
 .B Save viewed images
 When on, viewed images are also copied into the Save to folder; a name clash gets a numeric suffix
 instead of an error. When off, nothing is kept on disk.
+.SH DATABASE PERFORMANCE
+Opening a large group can be limited by database query plans, storage, memory or competition with
+simultaneous header imports. MySQL/MariaDB users can review
+.B innodb_buffer_pool_size
+against the active data and index working set; PostgreSQL users can review
+.B shared_buffers
+and
+.B effective_cache_size
+while accounting for concurrent memory use. SQLite users can consider local storage and WAL mode, noting
+that SQLite still allows only one writer. No single setting or add-on improves every workload. See the
+.B "DATABASE PERFORMANCE"
+section of
+.BR nntp2sql (1)
+for tuning, monitoring and durability guidance.
 .SH ARTICLE WINDOW
 Read article opens a window with the article's Subject, From, Date, Newsgroups and Message-ID, its text, and
 a

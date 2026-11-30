@@ -149,6 +149,9 @@ static void catalog_add_group(NewsCatalog *c, const char *group) {
 static gboolean file_has_headers(const NewsFile *f) {
     return !f->ambiguous && f->total > 0 && f->parts_count == f->total;
 }
+static gboolean file_has_parts(const NewsFile *f) {
+    return !f->ambiguous && f->total > 0 && f->parts_count > 0;
+}
 static char *file_state(const NewsFile *f) {
     if (f->status) return g_strdup(f->status);
     if (f->ambiguous) return g_strdup("Ambiguous posting — conflicting parts");

@@ -69,6 +69,15 @@ def body(part, total, mode, filename=None):
     return header.encode() + encode(data) + trailer.encode()
 
 
+def partial_data(total, missing_part):
+    width = len(DATA) // total
+    begin = (missing_part - 1) * width
+    end = len(DATA) if missing_part == total else missing_part * width
+    damaged = bytearray(DATA)
+    damaged[begin:end] = bytes(end - begin)
+    return bytes(damaged)
+
+
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -211,12 +220,15 @@ class ViewerTests(unittest.TestCase):
                 finally:
                     server.shutdown()
                     thread.join()
-                good = mode in ('normal', 'disconnect', 'auth')
+                good = mode in ('normal', 'disconnect', 'auth', 'missing', 'missing_headers')
                 self.assertEqual(result.returncode, 0 if good else 1, result.stderr)
                 self.assertNotIn('AddressSanitizer', result.stderr)
                 self.assertNotIn('runtime error:', result.stderr)
                 if good:
-                    self.assertEqual(existing.read_bytes(), DATA)
+                    expected = partial_data(total, 2) if mode in ('missing', 'missing_headers') else DATA
+                    self.assertEqual(existing.read_bytes(), expected)
+                    if mode in ('missing', 'missing_headers'):
+                        self.assertIn('SAVED PARTIAL ', result.stdout)
                     if total > 1:
                         self.assertGreater(server.peak, 1)
                 elif mode == 'existing':
@@ -248,6 +260,27 @@ class ViewerTests(unittest.TestCase):
     def test_auth(self): self.run_download('auth')
     def test_auth_failure(self): self.run_download('authfail')
     def test_auth_502_is_reported_without_retries(self): self.run_download('auth502')
+
+    def test_queue_missing_database_part(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            db = root / 'news.db'
+            database(db, 4, missing=True)
+            destination = root / 'downloads'
+            with Server(4, 'normal') as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = subprocess.run(
+                        [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                         str(server.server_address[1]), '2', '4'],
+                        capture_output=True, text=True, timeout=20
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((destination / 'sample data.bin').read_bytes(), partial_data(4, 2))
     def test_line_limit(self): self.run_download('oversized_line')
 
     def test_catalog_over_1000_rows(self):
