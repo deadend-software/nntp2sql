@@ -39,14 +39,18 @@ struct NewsFile {
     const char *group; /* interned in NewsCatalog.groups */
     guint total, parts_count;
     gboolean ambiguous, queued;
-    guint64 size; /* decoded file size when a download has completed */
+    guint64 size; /* expected decoded file size, learned from the yEnc headers */
     double progress; /* current download progress, 0.0 to 1.0 */
     gboolean downloading;
+    guint64 downloaded_bytes;
+    gint64 transfer_started;
+    double bytes_per_second;
     GTree *parts; /* part number -> borrowed NewsArticle */
     double elapsed;
 };
 
 typedef struct {
+    gint ref_count;
     GPtrArray *articles, *files, *groups;
     GTree *index; /* normalized subject + group + author -> borrowed NewsFile */
     GTree *group_tree; /* group name -> borrowed group string */
@@ -62,6 +66,11 @@ typedef struct {
     guint default_workers;
     gboolean has_default_security;
 } NewsCatalog;
+
+typedef void (*CatalogRowFunc)(gpointer data, const char *number, const char *subject,
+                               const char *author, const char *date, const char *group,
+                               const char *message, const char *refs);
+typedef void (*CatalogProgressFunc)(gpointer data, guint64 total, gboolean estimated);
 
 static gint number_compare(gconstpointer a, gconstpointer b, gpointer unused) {
     (void)unused;
@@ -86,6 +95,7 @@ static void file_free(gpointer value) {
 }
 static NewsCatalog *catalog_new(void) {
     NewsCatalog *c = g_new0(NewsCatalog, 1);
+    c->ref_count = 1;
     c->articles = g_ptr_array_new_full(4096, article_free);
     c->files = g_ptr_array_new_full(1024, file_free);
     c->groups = g_ptr_array_new_with_free_func(g_free);
@@ -94,9 +104,13 @@ static NewsCatalog *catalog_new(void) {
     c->stored_ssl = c->stored_starttls = -1;
     return c;
 }
+static NewsCatalog *catalog_ref(NewsCatalog *c) {
+    if (c) g_atomic_int_inc(&c->ref_count);
+    return c;
+}
 static void catalog_free(gpointer value) {
     NewsCatalog *c = value;
-    if (!c) return;
+    if (!c || !g_atomic_int_dec_and_test(&c->ref_count)) return;
     g_tree_destroy(c->group_tree); g_tree_destroy(c->index);
     g_ptr_array_unref(c->files); g_ptr_array_unref(c->articles); g_ptr_array_unref(c->groups);
     g_free(c->resolved_database);
@@ -268,6 +282,45 @@ static void catalog_add(NewsCatalog *c, const char *number, const char *subject,
 }
 
 /* Universal multi-token search across all file and article metadata fields. */
+typedef struct {
+    const char *text;
+    gsize length;
+    gboolean exclude, filename_only;
+} CatalogSearchToken;
+
+static gboolean catalog_search_next_token(const char **cursor, CatalogSearchToken *token) {
+    while (**cursor && g_ascii_isspace(**cursor)) (*cursor)++;
+    if (!**cursor) return FALSE;
+    const char *start = *cursor;
+    while (**cursor && !g_ascii_isspace(**cursor)) (*cursor)++;
+    token->length = (gsize)(*cursor - start);
+    token->exclude = token->length > 1 && start[0] == '-';
+    if (token->exclude) {
+        start++;
+        token->length--;
+    }
+    token->filename_only = token->length >= 5 && g_ascii_strncasecmp(start, "file:", 5) == 0;
+    if (token->filename_only) {
+        start += 5;
+        token->length -= 5;
+    }
+    token->text = start;
+    return TRUE;
+}
+
+static gboolean catalog_likely_spam(const char *subject, const char *author) {
+    static const char *const terms[] = {
+        "viagra", "cialis", "online casino", "casino bonus", "work from home",
+        "make money fast", "weight loss", "payday loan", "debt relief",
+        "binary options", "forex trading", "investment opportunity",
+        "free bitcoin", "click here", "cheap pills", "online pharmacy"
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(terms); ++i)
+        if (ascii_icontains(subject, terms[i]) || ascii_icontains(author, terms[i]))
+            return TRUE;
+    return FALSE;
+}
+
 static gboolean catalog_file_matches(const NewsFile *f, const char *query) {
     if (!query || !*query) return TRUE;
     char parts_buf[64];
@@ -277,33 +330,31 @@ static gboolean catalog_file_matches(const NewsFile *f, const char *query) {
         (f->ambiguous ? "ambiguous conflicting" :
          (is_complete ? "headers complete ready" : "missing-parts partial"));
     const char *queue_kw = f->queued ? "queued checked selected" : "not-in-queue unchecked";
-    const char *p = query;
-    while (*p) {
-        while (*p && g_ascii_isspace(*p)) p++;
-        if (!*p) break;
-        const char *start = p;
-        while (*p && !g_ascii_isspace(*p)) p++;
-        gsize tlen = (gsize)(p - start);
-        gboolean want_incomplete = (tlen == 10 && g_ascii_strncasecmp(start, "incomplete", 10) == 0);
-        gboolean want_unqueued = (tlen == 8 && g_ascii_strncasecmp(start, "unqueued", 8) == 0);
-        if (want_incomplete) {
-            if (is_complete) return FALSE;
-            continue;
+    const char *cursor = query;
+    CatalogSearchToken token;
+    while (catalog_search_next_token(&cursor, &token)) {
+        gboolean matched;
+        if (!token.filename_only && token.length == 10 &&
+            g_ascii_strncasecmp(token.text, "incomplete", 10) == 0) {
+            matched = !is_complete;
+        } else if (!token.filename_only && token.length == 8 &&
+                   g_ascii_strncasecmp(token.text, "unqueued", 8) == 0) {
+            matched = !f->queued;
+        } else if (!token.length) {
+            matched = FALSE;
+        } else if (token.filename_only) {
+            matched = ascii_icontains_len(f->title, token.text, token.length);
+        } else {
+            matched = ascii_icontains_len(f->title, token.text, token.length) ||
+                ascii_icontains_len(f->author, token.text, token.length) ||
+                ascii_icontains_len(f->group, token.text, token.length) ||
+                ascii_icontains_len(parts_buf, token.text, token.length) ||
+                ascii_icontains_len(state_kw, token.text, token.length) ||
+                ascii_icontains_len(queue_kw, token.text, token.length) ||
+                ascii_icontains_len("yenc file", token.text, token.length) ||
+                (f->saved_path && ascii_icontains_len(f->saved_path, token.text, token.length));
         }
-        if (want_unqueued) {
-            if (f->queued) return FALSE;
-            continue;
-        }
-        if (!ascii_icontains_len(f->title, start, tlen) &&
-            !ascii_icontains_len(f->author, start, tlen) &&
-            !ascii_icontains_len(f->group, start, tlen) &&
-            !ascii_icontains_len(parts_buf, start, tlen) &&
-            !ascii_icontains_len(state_kw, start, tlen) &&
-            !ascii_icontains_len(queue_kw, start, tlen) &&
-            !ascii_icontains_len("yenc file", start, tlen) &&
-            !(f->saved_path && ascii_icontains_len(f->saved_path, start, tlen))) {
-            return FALSE;
-        }
+        if (token.exclude ? matched : !matched) return FALSE;
     }
     return TRUE;
 }
@@ -318,34 +369,33 @@ static gboolean catalog_article_matches(const NewsArticle *a, const char *query)
         (a->file->ambiguous ? "ambiguous" : (is_complete ? "headers complete ready" : "missing-parts partial"))) : "";
     gboolean is_queued = a->queued || (a->file && a->file->queued);
     const char *queue_kw = is_queued ? "queued checked selected" : "not-in-queue unchecked";
-    const char *p = query;
-    while (*p) {
-        while (*p && g_ascii_isspace(*p)) p++;
-        if (!*p) break;
-        const char *start = p;
-        while (*p && !g_ascii_isspace(*p)) p++;
-        gsize tlen = (gsize)(p - start);
-        gboolean want_incomplete = (tlen == 10 && g_ascii_strncasecmp(start, "incomplete", 10) == 0);
-        gboolean want_unqueued = (tlen == 8 && g_ascii_strncasecmp(start, "unqueued", 8) == 0);
-        if (want_incomplete) {
-            if (!a->file || is_complete) return FALSE;
-            continue;
+    const char *cursor = query;
+    CatalogSearchToken token;
+    while (catalog_search_next_token(&cursor, &token)) {
+        gboolean matched;
+        if (!token.filename_only && token.length == 10 &&
+            g_ascii_strncasecmp(token.text, "incomplete", 10) == 0) {
+            matched = a->file && !is_complete;
+        } else if (!token.filename_only && token.length == 8 &&
+                   g_ascii_strncasecmp(token.text, "unqueued", 8) == 0) {
+            matched = !is_queued;
+        } else if (!token.length) {
+            matched = FALSE;
+        } else if (token.filename_only) {
+            matched = a->file && ascii_icontains_len(a->file->title, token.text, token.length);
+        } else {
+            matched = ascii_icontains_len(a->subject, token.text, token.length) ||
+                ascii_icontains_len(a->file ? a->file->title : NULL, token.text, token.length) ||
+                ascii_icontains_len(a->author, token.text, token.length) ||
+                ascii_icontains_len(a->group, token.text, token.length) ||
+                ascii_icontains_len(a->date, token.text, token.length) ||
+                ascii_icontains_len(a->message, token.text, token.length) ||
+                ascii_icontains_len(num_buf, token.text, token.length) ||
+                ascii_icontains_len(type_kw, token.text, token.length) ||
+                ascii_icontains_len(state_kw, token.text, token.length) ||
+                ascii_icontains_len(queue_kw, token.text, token.length);
         }
-        if (want_unqueued) {
-            if (is_queued) return FALSE;
-            continue;
-        }
-        if (!ascii_icontains_len(a->subject, start, tlen) &&
-            !ascii_icontains_len(a->author, start, tlen) &&
-            !ascii_icontains_len(a->group, start, tlen) &&
-            !ascii_icontains_len(a->date, start, tlen) &&
-            !ascii_icontains_len(a->message, start, tlen) &&
-            !ascii_icontains_len(num_buf, start, tlen) &&
-            !ascii_icontains_len(type_kw, start, tlen) &&
-            !ascii_icontains_len(state_kw, start, tlen) &&
-            !ascii_icontains_len(queue_kw, start, tlen)) {
-            return FALSE;
-        }
+        if (token.exclude ? matched : !matched) return FALSE;
     }
     return TRUE;
 }
@@ -670,9 +720,9 @@ static MYSQL *catalog_mysql_connect(CatalogConnParams *p, const char *override_d
         for (int hi = 0; hi < nhosts; ++hi) {
             MYSQL *db = mysql_init(NULL);
             if (!db) continue;
-            unsigned int timeout = 5;
-            mysql_options(db, MYSQL_OPT_CONNECT_TIMEOUT, &timeout);
-            mysql_options(db, MYSQL_OPT_READ_TIMEOUT, &timeout);
+            unsigned int connect_timeout = 5, read_timeout = 0;
+            mysql_options(db, MYSQL_OPT_CONNECT_TIMEOUT, &connect_timeout);
+            mysql_options(db, MYSQL_OPT_READ_TIMEOUT, &read_timeout);
             if (mysql_real_connect(db, hosts[hi], users[ui], p->password, target_db, p->port, NULL, 0)) {
                 if (last_db) mysql_close(last_db);
                 mysql_set_character_set(db, "utf8mb4");
@@ -705,16 +755,73 @@ fail:
     return NULL;
 }
 
+typedef struct {
+    MYSQL *control;
+    unsigned long target_thread;
+    GThread *thread;
+    gboolean succeeded;
+    char *message;
+} CatalogMysqlCancel;
+
+static gpointer catalog_mysql_kill_thread(gpointer data) {
+    CatalogMysqlCancel *request = data;
+    if (mysql_thread_init()) {
+        request->message = g_strdup("could not initialize the MySQL client thread");
+        return NULL;
+    }
+    request->succeeded = mysql_kill(request->control, request->target_thread) == 0;
+    if (!request->succeeded) request->message = g_strdup(mysql_error(request->control));
+    mysql_thread_end();
+    return NULL;
+}
+
+static void catalog_mysql_cancelled(GCancellable *cancel, gpointer data) {
+    (void)cancel;
+    CatalogMysqlCancel *request = data;
+    if (request->control)
+        request->thread = g_thread_new("mysql-query-cancel", catalog_mysql_kill_thread, request);
+}
+
+static MYSQL *catalog_mysql_cancel_connect(const CatalogConnParams *p) {
+    MYSQL *db = mysql_init(NULL);
+    if (!db) return NULL;
+    unsigned int timeout = 2;
+    mysql_options(db, MYSQL_OPT_CONNECT_TIMEOUT, &timeout);
+    mysql_options(db, MYSQL_OPT_READ_TIMEOUT, &timeout);
+    if (!mysql_real_connect(db, p->host, p->user, p->password, p->database, p->port, NULL, 0)) {
+        mysql_close(db);
+        return NULL;
+    }
+    return db;
+}
+
+static void catalog_mysql_cancel_finish(GCancellable *cancel, gulong handler,
+                                        CatalogMysqlCancel *request) {
+    if (handler) g_cancellable_disconnect(cancel, handler);
+    if (request->thread) {
+        g_thread_join(request->thread);
+        if (!request->succeeded)
+            g_warning("MySQL query cancellation failed: %s",
+                      request->message ? request->message : "unknown error");
+    }
+    if (request->control) mysql_close(request->control);
+    g_free(request->message);
+}
+
 /* Dynamically loads libpq on macOS / Linux if HAVE_PQ was not enabled at compile time,
  * so PostgreSQL works out of the box in both Xcode and Autotools builds. */
 typedef struct PGconn PGconn_t;
 typedef struct PGresult PGresult_t;
+typedef struct PGcancel PGcancel_t;
 typedef struct {
     void *handle;
     PGconn_t *(*connectdb)(const char *conninfo);
     int (*status)(const PGconn_t *conn);
     char *(*errorMessage)(const PGconn_t *conn);
     PGresult_t *(*exec)(PGconn_t *conn, const char *query);
+    PGcancel_t *(*getCancel)(PGconn_t *conn);
+    int (*cancel)(PGcancel_t *cancel, char *error_message, int error_message_size);
+    void (*freeCancel)(PGcancel_t *cancel);
     int (*resultStatus)(const PGresult_t *res);
     char *(*resultErrorMessage)(const PGresult_t *res);
     int (*ntuples)(const PGresult_t *res);
@@ -731,6 +838,9 @@ static gboolean catalog_load_pg_api(PgApi *api, GError **error) {
     api->status = (int (*)(const PGconn_t *))PQstatus;
     api->errorMessage = (char *(*)(const PGconn_t *))PQerrorMessage;
     api->exec = (PGresult_t *(*)(PGconn_t *, const char *))PQexec;
+    api->getCancel = (PGcancel_t *(*)(PGconn_t *))PQgetCancel;
+    api->cancel = (int (*)(PGcancel_t *, char *, int))PQcancel;
+    api->freeCancel = (void (*)(PGcancel_t *))PQfreeCancel;
     api->resultStatus = (int (*)(const PGresult_t *))PQresultStatus;
     api->resultErrorMessage = (char *(*)(const PGresult_t *))PQresultErrorMessage;
     api->ntuples = (int (*)(const PGresult_t *))PQntuples;
@@ -768,6 +878,9 @@ static gboolean catalog_load_pg_api(PgApi *api, GError **error) {
     api->status = (int (*)(const PGconn_t *))dlsym(h, "PQstatus");
     api->errorMessage = (char *(*)(const PGconn_t *))dlsym(h, "PQerrorMessage");
     api->exec = (PGresult_t *(*)(PGconn_t *, const char *))dlsym(h, "PQexec");
+    api->getCancel = (PGcancel_t *(*)(PGconn_t *))dlsym(h, "PQgetCancel");
+    api->cancel = (int (*)(PGcancel_t *, char *, int))dlsym(h, "PQcancel");
+    api->freeCancel = (void (*)(PGcancel_t *))dlsym(h, "PQfreeCancel");
     api->resultStatus = (int (*)(const PGresult_t *))dlsym(h, "PQresultStatus");
     api->resultErrorMessage = (char *(*)(const PGresult_t *))dlsym(h, "PQresultErrorMessage");
     api->ntuples = (int (*)(const PGresult_t *))dlsym(h, "PQntuples");
@@ -775,6 +888,7 @@ static gboolean catalog_load_pg_api(PgApi *api, GError **error) {
     api->clear = (void (*)(PGresult_t *))dlsym(h, "PQclear");
     api->finish = (void (*)(PGconn_t *))dlsym(h, "PQfinish");
     if (!api->connectdb || !api->status || !api->errorMessage || !api->exec ||
+        !api->getCancel || !api->cancel || !api->freeCancel ||
         !api->resultStatus || !api->resultErrorMessage || !api->ntuples ||
         !api->getvalue || !api->clear || !api->finish) {
         if (error) {
@@ -786,6 +900,59 @@ static gboolean catalog_load_pg_api(PgApi *api, GError **error) {
     api->ready = TRUE;
     return TRUE;
 #endif
+}
+
+typedef struct {
+    PgApi *api;
+    PGcancel_t *handle;
+    GThread *thread;
+    gboolean succeeded;
+    char message[256];
+} CatalogPgCancel;
+
+static gpointer catalog_pg_cancel_thread(gpointer data) {
+    CatalogPgCancel *request = data;
+    request->succeeded = request->api->cancel(request->handle, request->message,
+                                               sizeof(request->message));
+    return NULL;
+}
+
+static void catalog_pg_cancelled(GCancellable *cancel, gpointer data) {
+    (void)cancel;
+    CatalogPgCancel *request = data;
+    request->thread = g_thread_new("postgres-query-cancel", catalog_pg_cancel_thread, request);
+}
+
+static PGresult_t *catalog_pg_exec_cancellable(PgApi *api, PGconn_t *db, const char *query,
+                                               GCancellable *cancel, GError **error) {
+    if (!cancel) return api->exec(db, query);
+    if (g_cancellable_set_error_if_cancelled(cancel, error)) return NULL;
+
+    CatalogPgCancel request = {0};
+    request.api = api;
+    request.handle = api->getCancel(db);
+    if (!request.handle) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "PostgreSQL: unable to create a query cancellation handle");
+        return NULL;
+    }
+    gulong handler = g_cancellable_connect(cancel, G_CALLBACK(catalog_pg_cancelled), &request, NULL);
+    if (g_cancellable_set_error_if_cancelled(cancel, error)) {
+        if (handler) g_cancellable_disconnect(cancel, handler);
+        if (request.thread) g_thread_join(request.thread);
+        api->freeCancel(request.handle);
+        return NULL;
+    }
+
+    PGresult_t *result = api->exec(db, query);
+    if (handler) g_cancellable_disconnect(cancel, handler);
+    if (request.thread) g_thread_join(request.thread);
+    if (g_cancellable_set_error_if_cancelled(cancel, error)) {
+        if (result) api->clear(result);
+        result = NULL;
+    }
+    api->freeCancel(request.handle);
+    return result;
 }
 
 /* libpq conninfo values are single-quoted; backslash and quote must be escaped. */
@@ -994,9 +1161,25 @@ static guint catalog_mysql_settings(MYSQL *db, const char *table, NewsCatalog *c
     g_free(sql);
     return n;
 }
-static guint catalog_pg_settings(PgApi *api, PGconn_t *db, const char *table, NewsCatalog *c) {
+static guint64 catalog_mysql_group_count(MYSQL *db, const char *group) {
+    char *escaped = g_malloc(strlen(group) * 2 + 1);
+    mysql_real_escape_string(db, escaped, group, (unsigned long)strlen(group));
+    char *query = g_strdup_printf("SELECT `article_count` FROM `groups` WHERE `name` = '%s'", escaped);
+    g_free(escaped);
+    guint64 count = 0;
+    if (!mysql_query(db, query)) {
+        MYSQL_RES *res = mysql_store_result(db);
+        MYSQL_ROW row = res ? mysql_fetch_row(res) : NULL;
+        if (row && row[0]) count = g_ascii_strtoull(row[0], NULL, 10);
+        if (res) mysql_free_result(res);
+    }
+    g_free(query);
+    return count;
+}
+static guint catalog_pg_settings(PgApi *api, PGconn_t *db, const char *table, NewsCatalog *c,
+                                 GCancellable *cancel, GError **error) {
     char *sql = g_strdup_printf("SELECT key, value FROM \"%s\"", table);
-    PGresult_t *res = api->exec(db, sql); guint n = 0;
+    PGresult_t *res = catalog_pg_exec_cancellable(api, db, sql, cancel, error); guint n = 0;
     if (res && api->resultStatus(res) == 2 /* PGRES_TUPLES_OK */)
         for (int i = 0; i < api->ntuples(res); ++i) { catalog_apply_setting(c, api->getvalue(res, i, 0), api->getvalue(res, i, 1)); n++; }
     if (res) api->clear(res);
@@ -1004,11 +1187,28 @@ static guint catalog_pg_settings(PgApi *api, PGconn_t *db, const char *table, Ne
     return n;
 }
 
+static guint64 catalog_sqlite_count(sqlite3 *db, const char *query) {
+    sqlite3_stmt *stmt = NULL;
+    guint64 count = 0;
+    if (sqlite3_prepare_v2(db, query, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW)
+        count = (guint64)sqlite3_column_int64(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+static void catalog_sqlite_cancelled(GCancellable *cancel, gpointer data) {
+    (void)cancel;
+    sqlite3_interrupt(data);
+}
+
 /* Loads settings and articles. 'only_group' limits the articles to one group; 'groups_only' skips the
  * articles entirely and only collects the names of the groups that have some (fast, for the group picker). */
 static NewsCatalog *catalog_load_ex(const char *type, const char *connection,
                                     GCancellable *cancel, GError **error,
-                                    const char *only_group, gboolean groups_only) {
+                                    const char *only_group, gboolean groups_only,
+                                    CatalogRowFunc row_func, gpointer row_data,
+                                    CatalogProgressFunc progress_func, gpointer progress_data) {
     /* Group names are only ever compared as quoted text; quotes are doubled (and backslashes refused for the
      * servers that treat them specially), so a group name can never alter the statement. */
     gboolean group_ok = !only_group || !strpbrk(only_group, "\\");
@@ -1049,28 +1249,50 @@ static NewsCatalog *catalog_load_ex(const char *type, const char *connection,
 
         sqlite3 *db = NULL; sqlite3_stmt *stmt = NULL;
         int rc = sqlite3_open_v2(resolved_path, &db, SQLITE_OPEN_READONLY, NULL);
+        gulong cancel_handler = 0;
         if (rc == SQLITE_OK) {
+            if (cancel)
+                cancel_handler = g_cancellable_connect(cancel, G_CALLBACK(catalog_sqlite_cancelled), db, NULL);
             sqlite3_busy_timeout(db, 5000);
             sqlite3_exec(db, "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-65536; PRAGMA mmap_size=268435456;", NULL, NULL, NULL);
-            char *stable = catalog_settings_table(resolved_path, TRUE);
-            if (!catalog_sqlite_settings(db, stable, c)) catalog_sqlite_settings(db, "settings", c); /* older databases */
-            g_free(stable);
-            /* The Group list is built from groups that have articles (see catalog_add), not from the
-             * groups table, which after `nntp2sql --list-groups` holds every group on the server. */
-            rc = sqlite3_prepare_v2(db, query, -1, &stmt, NULL);
+            if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+                char *stable = catalog_settings_table(resolved_path, TRUE);
+                if (!catalog_sqlite_settings(db, stable, c)) catalog_sqlite_settings(db, "settings", c); /* older databases */
+                g_free(stable);
+                char *count_query = groups_only ? g_strdup("SELECT COUNT(DISTINCT group_name) FROM articles")
+                    : only_group ? g_strdup_printf("SELECT COUNT(*) FROM articles WHERE group_name = '%s'",
+                                                    group_ok ? pg_group : "")
+                    : g_strdup("SELECT COUNT(*) FROM articles");
+                guint64 row_count = catalog_sqlite_count(db, count_query);
+                g_free(count_query);
+                if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+                    if (progress_func) progress_func(progress_data, row_count, FALSE);
+                    /* The Group list is built from groups that have articles (see catalog_add), not from the
+                     * groups table, which after `nntp2sql --list-groups` holds every group on the server. */
+                    rc = sqlite3_prepare_v2(db, query, -1, &stmt, NULL);
+                } else {
+                    rc = SQLITE_INTERRUPT;
+                }
+            } else {
+                rc = SQLITE_INTERRUPT;
+            }
         }
         if (rc == SQLITE_OK) {
             while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
                 if (g_cancellable_set_error_if_cancelled(cancel, error)) break;
                 if (groups_only) { catalog_add_group(c, (const char *)sqlite3_column_text(stmt, 0)); continue; }
                 const char *v[7]; for (int i = 0; i < 7; ++i) v[i] = (const char *)sqlite3_column_text(stmt, i);
-                catalog_add(c, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+                if (row_func) row_func(row_data, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+                else catalog_add(c, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
             }
         }
-        if (rc != SQLITE_DONE && (!error || !*error))
+        if (rc != SQLITE_DONE && (!error || !*error) &&
+            !g_cancellable_set_error_if_cancelled(cancel, error))
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "SQLite (%s): %s",
                         resolved_path, db ? sqlite3_errmsg(db) : "cannot open database");
-        sqlite3_finalize(stmt); if (db) sqlite3_close(db);
+        sqlite3_finalize(stmt);
+        if (cancel_handler) g_cancellable_disconnect(cancel, cancel_handler);
+        if (db) sqlite3_close(db);
         g_free(resolved_path);
     } else if (!strcmp(type, "mysql") || !strcmp(type, "mariadb")) {
         CatalogConnParams p;
@@ -1095,31 +1317,55 @@ static NewsCatalog *catalog_load_ex(const char *type, const char *connection,
         } else {
             c->resolved_database = g_strdup(p.database);
             c->resolved_connection = g_strdup_printf("%s,%s,%s,%s,%u", p.host, p.database, p.user, p.password, p.port);
+            CatalogMysqlCancel cancel_request = {0};
+            gulong cancel_handler = 0;
+            if (cancel) {
+                cancel_request.control = catalog_mysql_cancel_connect(&p);
+                cancel_request.target_thread = mysql_thread_id(db);
+                cancel_handler = g_cancellable_connect(cancel, G_CALLBACK(catalog_mysql_cancelled),
+                                                       &cancel_request, NULL);
+            }
             MYSQL_RES *res = NULL;
-            char *stable = catalog_settings_table(p.database, FALSE);
-            if (!catalog_mysql_settings(db, stable, c)) catalog_mysql_settings(db, "settings", c); /* older databases */
-            g_free(stable);
-            if (groups_only) mysql_query_str = g_strdup("SELECT DISTINCT `group_name` FROM `articles` ORDER BY `group_name`");
-            else if (only_group) {
-                char *esc = g_malloc(strlen(only_group) * 2 + 1);
-                mysql_real_escape_string(db, esc, only_group, (unsigned long)strlen(only_group));
-                mysql_query_str = g_strdup_printf("SELECT `artnum`,`subject`,`author`,`date`,`group_name`,`message_id`,`refs` FROM `articles` WHERE `group_name` = '%s' ORDER BY `artnum`", esc);
-                g_free(esc);
-            } else mysql_query_str = g_strdup("SELECT `artnum`,`subject`,`author`,`date`,`group_name`,`message_id`,`refs` FROM `articles` ORDER BY `group_name`,`artnum`");
-            if (mysql_query(db, mysql_query_str) || !(res = mysql_use_result(db))) {
-                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "MySQL (%s): %s", p.database, mysql_error(db));
+            if (!g_cancellable_set_error_if_cancelled(cancel, error)) {
+                char *stable = catalog_settings_table(p.database, FALSE);
+                if (!catalog_mysql_settings(db, stable, c)) catalog_mysql_settings(db, "settings", c); /* older databases */
+                g_free(stable);
+                if (only_group && !groups_only) {
+                    guint64 estimate = catalog_mysql_group_count(db, only_group);
+                    if (estimate && progress_func) progress_func(progress_data, estimate, TRUE);
+                }
+                gboolean count_ok = !g_cancellable_set_error_if_cancelled(cancel, error);
+                if (count_ok && !g_cancellable_set_error_if_cancelled(cancel, error)) {
+                    if (groups_only) mysql_query_str = g_strdup("SELECT DISTINCT `group_name` FROM `articles` ORDER BY `group_name`");
+                    else if (only_group) {
+                        char *esc = g_malloc(strlen(only_group) * 2 + 1);
+                        mysql_real_escape_string(db, esc, only_group, (unsigned long)strlen(only_group));
+                        mysql_query_str = g_strdup_printf("SELECT `artnum`,`subject`,`author`,`date`,`group_name`,`message_id`,`refs` FROM `articles` WHERE `group_name` = '%s' ORDER BY `artnum`", esc);
+                        g_free(esc);
+                    } else mysql_query_str = g_strdup("SELECT `artnum`,`subject`,`author`,`date`,`group_name`,`message_id`,`refs` FROM `articles` ORDER BY `group_name`,`artnum`");
+                    if (mysql_query(db, mysql_query_str)) {
+                        if (!g_cancellable_set_error_if_cancelled(cancel, error))
+                            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "MySQL (%s): %s", p.database, mysql_error(db));
+                    } else if (!(res = mysql_use_result(db)) &&
+                               !g_cancellable_set_error_if_cancelled(cancel, error)) {
+                        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "MySQL (%s): %s", p.database, mysql_error(db));
+                    }
+                }
             }
             if (res) {
                 MYSQL_ROW row;
                 while ((row = mysql_fetch_row(res))) {
                     if (g_cancellable_set_error_if_cancelled(cancel, error)) break;
                     if (groups_only) { catalog_add_group(c, row[0]); continue; }
-                    catalog_add(c, row[0], row[1], row[2], row[3], row[4], row[5], row[6]);
+                    if (row_func) row_func(row_data, row[0], row[1], row[2], row[3], row[4], row[5], row[6]);
+                    else catalog_add(c, row[0], row[1], row[2], row[3], row[4], row[5], row[6]);
                 }
-                if ((!error || !*error) && mysql_errno(db))
+                if ((!error || !*error) &&
+                    !g_cancellable_set_error_if_cancelled(cancel, error) && mysql_errno(db))
                     g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "MySQL (%s): %s", p.database, mysql_error(db));
                 mysql_free_result(res);
             }
+            catalog_mysql_cancel_finish(cancel, cancel_handler, &cancel_request);
             mysql_close(db);
         }
         mysql_thread_end();
@@ -1148,24 +1394,46 @@ static NewsCatalog *catalog_load_ex(const char *type, const char *connection,
                 c->resolved_database = g_strdup(p.database);
                 c->resolved_connection = g_strdup_printf("%s,%s,%s,%s,%u", p.host, p.database, p.user, p.password, p.port);
                 char *stable = catalog_settings_table(p.database, FALSE);
-                if (!catalog_pg_settings(&api, db, stable, c)) catalog_pg_settings(&api, db, "settings", c); /* older databases */
+                if (!catalog_pg_settings(&api, db, stable, c, cancel, error) && (!error || !*error))
+                    catalog_pg_settings(&api, db, "settings", c, cancel, error); /* older databases */
                 g_free(stable);
 
-                PGresult_t *res = api.exec(db, query);
-                if (!res || api.resultStatus(res) != 2) {
-                    g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "PostgreSQL (%s): %s",
-                                p.database, res ? api.resultErrorMessage(res) : api.errorMessage(db));
-                } else {
-                    int n = api.ntuples(res);
-                    for (int i = 0; i < n; ++i) {
-                        if (g_cancellable_set_error_if_cancelled(cancel, error)) break;
-                        if (groups_only) { catalog_add_group(c, api.getvalue(res, i, 0)); continue; }
-                        catalog_add(c, api.getvalue(res, i, 0), api.getvalue(res, i, 1), api.getvalue(res, i, 2),
-                                    api.getvalue(res, i, 3), api.getvalue(res, i, 4), api.getvalue(res, i, 5),
-                                    api.getvalue(res, i, 6));
+                if (!error || !*error) {
+                    char *count_query = groups_only ? g_strdup("SELECT COUNT(DISTINCT group_name) FROM articles")
+                        : only_group ? g_strdup_printf("SELECT COUNT(*) FROM articles WHERE group_name = '%s'",
+                                                        group_ok ? pg_group : "")
+                        : g_strdup("SELECT COUNT(*) FROM articles");
+                    PGresult_t *count_res = catalog_pg_exec_cancellable(&api, db, count_query, cancel, error);
+                    guint64 row_count = 0;
+                    if (count_res && api.resultStatus(count_res) == 2 && api.ntuples(count_res) > 0)
+                        row_count = g_ascii_strtoull(api.getvalue(count_res, 0, 0), NULL, 10);
+                    if (count_res) api.clear(count_res);
+                    g_free(count_query);
+
+                    if (!error || !*error) {
+                        if (progress_func) progress_func(progress_data, row_count, FALSE);
+                        PGresult_t *res = catalog_pg_exec_cancellable(&api, db, query, cancel, error);
+                        if ((!res || api.resultStatus(res) != 2) && (!error || !*error)) {
+                            if (!g_cancellable_set_error_if_cancelled(cancel, error))
+                                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "PostgreSQL (%s): %s",
+                                            p.database, res ? api.resultErrorMessage(res) : api.errorMessage(db));
+                        } else if (res && api.resultStatus(res) == 2) {
+                            int n = api.ntuples(res);
+                            for (int i = 0; i < n; ++i) {
+                                if (g_cancellable_set_error_if_cancelled(cancel, error)) break;
+                                if (groups_only) { catalog_add_group(c, api.getvalue(res, i, 0)); continue; }
+                                if (row_func) row_func(row_data, api.getvalue(res, i, 0), api.getvalue(res, i, 1),
+                                                       api.getvalue(res, i, 2), api.getvalue(res, i, 3),
+                                                       api.getvalue(res, i, 4), api.getvalue(res, i, 5),
+                                                       api.getvalue(res, i, 6));
+                                else catalog_add(c, api.getvalue(res, i, 0), api.getvalue(res, i, 1), api.getvalue(res, i, 2),
+                                                 api.getvalue(res, i, 3), api.getvalue(res, i, 4), api.getvalue(res, i, 5),
+                                                 api.getvalue(res, i, 6));
+                            }
+                        }
+                        if (res) api.clear(res);
                     }
                 }
-                if (res) api.clear(res);
                 api.finish(db);
             }
             catalog_conn_params_clear(&p);
@@ -1180,7 +1448,7 @@ static NewsCatalog *catalog_load_ex(const char *type, const char *connection,
 /* Loads every article of every group (the original behaviour). */
 static NewsCatalog *catalog_load(const char *type, const char *connection,
                                  GCancellable *cancel, GError **error) {
-    return catalog_load_ex(type, connection, cancel, error, NULL, FALSE);
+    return catalog_load_ex(type, connection, cancel, error, NULL, FALSE, NULL, NULL, NULL, NULL);
 }
 #endif
 

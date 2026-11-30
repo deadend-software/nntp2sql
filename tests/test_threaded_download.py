@@ -96,6 +96,11 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 class Downloads(unittest.TestCase):
+    def test_version(self):
+        result = subprocess.run([BINARY, "--version"], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "nntp2sql 0.7-beta")
+
     def run_case(self, overview, mode="normal", threads=4, limit=None):
         with tempfile.TemporaryDirectory() as directory:
             db = pathlib.Path(directory) / "articles.db"

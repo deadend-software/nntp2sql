@@ -8,18 +8,19 @@ endif
 nntp2sql_SOURCES = main.c src/export_html.c
 nntp2sql_LDADD = @OPENSSL_LIBS@ @ZLIB_LIBS@ @SQLITE3_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@
 nntp2sql_CFLAGS = @OPENSSL_CFLAGS@ @ZLIB_CFLAGS@ @SQLITE3_CFLAGS@ @MYSQL_CFLAGS@
+nntp2sql_LDFLAGS = @STATIC_LDFLAGS@
 
 # Ensure headers in src/ are found
 AM_CPPFLAGS = -Isrc
 
 isotope_viewer_SOURCES = gui/viewer.c
 isotope_viewer_LDADD = @SQLITE3_LIBS@ @GTK_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@ -lz $(ISOTOPE_ICON_OBJ)
-isotope_viewer_LDFLAGS = $(GUI_EXTRA_LINK)
+isotope_viewer_LDFLAGS = $(GUI_EXTRA_LINK) @STATIC_LDFLAGS@
 isotope_viewer_CFLAGS = @SQLITE3_CFLAGS@ @GTK_CFLAGS@ @MYSQL_CFLAGS@ -DICON_INSTALL_DIR='"$(datadir)/icons"'
 
 hydrogen_group_viewer_SOURCES = gui/group_viewer.c
 hydrogen_group_viewer_LDADD = @SQLITE3_LIBS@ @GTK_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@ $(HYDROGEN_ICON_OBJ)
-hydrogen_group_viewer_LDFLAGS = $(GUI_EXTRA_LINK)
+hydrogen_group_viewer_LDFLAGS = $(GUI_EXTRA_LINK) @STATIC_LDFLAGS@
 hydrogen_group_viewer_CFLAGS = @SQLITE3_CFLAGS@ @GTK_CFLAGS@ @MYSQL_CFLAGS@ -DICON_INSTALL_DIR='"$(datadir)/icons"'
 
 # ---- application icons ------------------------------------------------------------------------------

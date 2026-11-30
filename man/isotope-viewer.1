@@ -1,5 +1,5 @@
 .\" Manual page for isotope-viewer
-.TH ISOTOPE-VIEWER 1 "2026-11-15" "nntp2sql (beta 0.50)" "User Commands"
+.TH ISOTOPE-VIEWER 1 "2026-11-30" "isotope-viewer beta .3" "User Commands"
 .SH NAME
 isotope-viewer \- browse nntp2sql articles and yEnc files, read text articles, and view images
 .SH SYNOPSIS
@@ -7,6 +7,10 @@ isotope-viewer \- browse nntp2sql articles and yEnc files, read text articles, a
 .RB [ \-\-db\-type
 .IR "sqlite" | "mysql" | "postgres"
 .RI [ CONNECTION ]]
+.br
+.B isotope-viewer \-\-help
+.br
+.B isotope-viewer \-\-version
 .SH DESCRIPTION
 .B isotope-viewer
 is a GTK4 program for working with the headers that
@@ -22,6 +26,14 @@ works on a default local installation, so on a stock setup you can open the prog
 .BR \-\-db\-type " \fITYPE\fR [\fICONNECTION\fR]"
 Start on the given backend, optionally with a connection string. Without it the program starts on the
 backend and connection it used last, or on SQLite.
+.TP
+.BR \-\-help ", " \-h
+Print command-line usage and exit.
+.TP
+.B \-\-version
+Print
+.B isotope-viewer beta .3
+and exit.
 .SH CONNECTION STRINGS
 .TP
 .B SQLite
@@ -63,6 +75,11 @@ table with
 .IR name " and " article_count .
 .SH THE WINDOW
 .TP
+.B Header bar
+The icon buttons detect databases, open or reload the selected database, and open the separate Settings
+window. Database type, connection, NNTP server/security/login, worker count and download folder are set
+there. The viewer remembers preferences between runs.
+.TP
 .B Files / Articles / Text articles
 .B Files
 lists candidate yEnc files (parts grouped by subject).
@@ -79,11 +96,26 @@ in binary groups with obfuscated subjects have no yEnc marker either, so they ar
 Opening a database loads only the list of groups, not their articles. The dropdown starts on
 \(lqSelect a group to load\(rq; choosing a group loads just that group's articles, and
 \(lqAll groups (loads everything)\(rq loads the whole database, which is slow and memory-hungry on large
-ones. Only groups that have articles are listed.
+ones. Only groups that have articles are listed. Headers appear as they are read; progress shows the
+number loaded and elapsed time. The
+.B Stop loading
+button cancels the active database read. MySQL displays the stored group count as an estimate rather than
+running a full count over a very large articles table before loading. Its client read timeout is disabled
+for streaming; a server or network failure is still reported as a load error.
 .TP
 .B Search
 Filters by subject, filename, author, group, date, Message-ID, article number, status, or the word
 .BR queued .
+Separate terms are ANDed. Prefix a term with
+.B -
+to exclude it; use
+.B file:TERM
+to match only filenames. For example,
+.B martin -live file:.zip -file:sample
+finds matching Martin ZIP filenames while excluding matches for
+.B live
+and filenames containing
+.BR sample .
 .TP
 .B Hide text articles
 In Articles mode, hides text posts and shows only yEnc/binary articles. Unavailable in Text articles mode.
@@ -92,9 +124,17 @@ Remembered between runs.
 .B Hide incomplete files
 Hides files that are missing part headers or are ambiguous, in both modes. Remembered between runs.
 .TP
+.B Hide likely spam
+Optionally hides headers matching common spam phrases. This conservative, header-only heuristic is remembered
+between runs and can hide wanted posts.
+.TP
 .B Queue selected, Check all shown, Clear queue
 Choose files for download. Checking a file row adds it to the queue; unchecking it removes it. The queue is
 shown immediately in the bottom Download manager.
+.PP
+When multiple files are queued, up to the configured worker count (1\-64, default 4) downloads them
+concurrently. Each multipart file is assembled and checked independently, using the configured worker
+count across the files; a single selected file uses that count across its parts.
 .TP
 .B Download file / queue, Download to...
 Fetch the chosen files into the Save to folder (or a folder you pick). Each file is assembled from its
@@ -106,10 +146,15 @@ are never saved partly.
 .B Download manager
 The bottom panel of the main window shows the queued-file count, live progress, and controls to start queued
 files or stop the active transfer. Every entry shows article/part number, poster, date, decoded size, subject/file
-name, and state. The manager can sort entries, remove them from the queue, delete a downloaded file, or clear
-the queue, with an individual progress bar for every entry. The manager owns the threaded file-download queue;
-its operation is independent of article reading.
-Partial staging data is discarded automatically when a transfer stops or fails.
+name, and state, with a live progress bar and transfer rate. Choose Download selected file to run only the
+highlighted queued item; Download queued files starts the full queue. The manager can sort entries, remove an
+item from the queue, delete a downloaded file, or clear the queue. Clear queue cancels active work and removes
+all pending items; Stop download cancels the active transfer but leaves other queued items available to retry.
+The progress display reports decoded bytes, transfer rate, elapsed time and active/configured workers; each
+file is shown as one continuous download and is published only after complete verification. Failed files and
+their NNTP/server error messages are listed in a separate window. The manager owns the threaded file-download
+queue; its operation is independent of article reading and database header loading. Partial staging data is
+discarded automatically when a transfer stops or fails.
 .TP
 .B Read article
 Opens the selected article in its own window (see ARTICLE WINDOW). The selection may be any article; in Files
@@ -121,9 +166,9 @@ The main article list also displays a metadata header and shows article/part num
 and subject/file name for each row.
 .PP
 Article reading is managed separately from file downloads. It uses its own NNTP connection and cancellable
-background task with an independent \(lqArticle reader\(rq status. Reading
-can continue while the threaded file download manager is downloading queued files. The download manager has
-its own progress display and \(lqStop download\(rq button; stopping one operation does not cancel the other.
+background task with an independent \(lqArticle reader\(rq status. Reading and database header loading can
+continue while the threaded file download manager is downloading queued files. Database reads and downloads
+use separate cancellables; stopping one operation does not cancel the other.
 .TP
 .B Auto-load text articles
 When on, selecting a single text article in Articles mode loads its body automatically. Text articles mode
@@ -213,7 +258,14 @@ Downloads refuse to overwrite an existing file, so fetching a file that already 
 folder fails with an error.
 .IP \(bu 2
 Choosing \(lqAll groups\(rq reads every article into memory; very large databases take time and memory.
-Loading one group at a time avoids this.
+Loading one group at a time avoids this, but a single exceptionally large group still needs substantial
+memory. Progress is streamed, and Stop loading cancels the database read.
+.IP \(bu 2
+MySQL's displayed group total is an estimate from stored group metadata, not an exact article-row count.
+It may be stale or differ because article numbering can be sparse.
+.IP \(bu 2
+The optional spam filter is heuristic and may hide wanted posts; disable it or refine the search when
+expected results are missing.
 .IP \(bu 2
 Threads are built only from the References header, within the loaded group, and the threaded view is
 Text articles mode only. Long threads are indented to at most 24 levels.

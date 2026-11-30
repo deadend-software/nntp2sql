@@ -39,12 +39,12 @@ def encode(data):
     return b''.join(lines)
 
 
-def body(part, total, mode):
+def body(part, total, mode, filename=None):
     width = len(DATA) // total
     begin = (part - 1) * width + 1
     end = len(DATA) if part == total else part * width
     data = DATA[begin - 1:end]
-    name = '../escape.bin' if mode == 'unsafe' else 'sample data.bin'
+    name = filename or ('../escape.bin' if mode == 'unsafe' else 'sample data.bin')
     if mode == 'name_conflict' and part == 2:
         name = 'different.bin'
     if mode == 'overlap' and part == 2:
@@ -79,6 +79,7 @@ class Server(socketserver.ThreadingTCPServer):
         self.total, self.mode = total, mode
         self.lock = threading.Lock()
         self.attempts = collections.Counter()
+        self.auth_attempts = 0
         self.active = self.peak = 0
 
 
@@ -93,7 +94,12 @@ class Handler(socketserver.StreamRequestHandler):
                     self.wfile.write(b'381 password\r\n')
                     continue
                 if command.startswith('AUTHINFO PASS'):
-                    self.wfile.write(b'481 rejected\r\n' if server.mode == 'authfail' else b'281 authenticated\r\n')
+                    with server.lock:
+                        server.auth_attempts += 1
+                    if server.mode == 'auth502':
+                        self.wfile.write(b'502 authentication rejected\r\n')
+                    else:
+                        self.wfile.write(b'481 rejected\r\n' if server.mode == 'authfail' else b'281 authenticated\r\n')
                     continue
                 if command.startswith('GROUP '):
                     self.wfile.write(b'211 group\r\n')
@@ -114,7 +120,8 @@ class Handler(socketserver.StreamRequestHandler):
                         self.wfile.write(b'430 missing\r\n')
                         continue
                     self.wfile.write(b'222 body\r\n')
-                    wire = body(part, server.total, server.mode)
+                    wire = (body(1, 1, 'normal', f'file-{part}.bin') if server.mode == 'many'
+                            else body(part, server.total, server.mode))
                     if server.mode == 'disconnect' and attempt == 1:
                         self.wfile.write(wire[:100])
                         return
@@ -133,16 +140,49 @@ class Handler(socketserver.StreamRequestHandler):
 
 def database(path, total, missing=False, conflict=False, no_message=False, extra=0):
     with closing(sqlite3.connect(path)) as con:
-        con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT)')
+        con.execute('CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT UNIQUE, article_count INTEGER, first INTEGER, last INTEGER)')
+        con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT, refs TEXT)')
         for part in range(1, total + 1):
             if missing and part == 2:
                 continue
-            row = (part, f'"sample data.bin" yEnc ({part}/{total})', 'Poster', 'Today', 'test.group', '' if no_message else f'<{part}@test>')
-            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?)', row)
+            row = (part, f'"sample data.bin" yEnc ({part}/{total})', 'Poster', 'Today', 'test.group', '' if no_message else f'<{part}@test>', '')
+            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)', row)
         if conflict:
-            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?)', (100, '"sample data.bin" yEnc (1/4)', 'Poster', 'Today', 'test.group', '<other@test>'))
+            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)', (100, '"sample data.bin" yEnc (1/4)', 'Poster', 'Today', 'test.group', '<other@test>', ''))
         for i in range(extra):
-            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?)', (1000 + i, f'Text article {i}', None, None, 'test.group', None))
+            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)', (1000 + i, f'Text article {i}', None, None, 'test.group', None, ''))
+        con.commit()
+
+def database_many(path, count):
+    with closing(sqlite3.connect(path)) as con:
+        con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT, refs TEXT)')
+        for number in range(1, count + 1):
+            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
+                        (number, f'"file-{number}.bin" yEnc (1/1)', 'Poster', 'Today',
+                         'test.group', f'<{number}@test>', ''))
+        con.commit()
+
+def database_named(path, names):
+    with closing(sqlite3.connect(path)) as con:
+        con.execute('CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT UNIQUE, article_count INTEGER, first INTEGER, last INTEGER)')
+        con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT, refs TEXT)')
+        for number, name in enumerate(names, 1):
+            con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
+                        (number, f'"{name}" yEnc (1/1)', 'Poster', 'Today',
+                         'test.group', f'<{number}@test>', ''))
+        con.commit()
+
+def database_slow_count(path):
+    with closing(sqlite3.connect(path)) as con:
+        con.execute("""
+            CREATE VIEW articles AS
+            WITH RECURSIVE seq(number) AS (
+                SELECT 1
+                UNION ALL
+                SELECT number + 1 FROM seq WHERE number < 100000000
+            )
+            SELECT number, 'subject', 'Poster', 'Today', 'test.group', '', '' FROM seq
+        """)
         con.commit()
 
 
@@ -161,7 +201,7 @@ class ViewerTests(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 env = os.environ.copy()
-                if mode in ('auth', 'authfail'):
+                if mode in ('auth', 'authfail', 'auth502'):
                     env.update(TEST_NNTP_USER='reader', TEST_NNTP_PASS='secret')
                 args = [DRIVER, 'download', str(db), str(destination), '127.0.0.1', str(server.server_address[1]), '2', '4']
                 if mode == 'cancel':
@@ -183,6 +223,9 @@ class ViewerTests(unittest.TestCase):
                     self.assertEqual(existing.read_bytes(), b'leave me alone')
                 else:
                     self.assertFalse(existing.exists())
+                if mode == 'auth502':
+                    self.assertIn('NNTP AUTHINFO PASS rejected: 502 authentication rejected', result.stderr)
+                    self.assertEqual(server.auth_attempts, 4)
                 self.assertFalse(list(destination.glob('.nntp2sql-*')))
                 self.assertFalse((root / 'escape.bin').exists())
 
@@ -204,6 +247,7 @@ class ViewerTests(unittest.TestCase):
     def test_cancel(self): self.run_download('cancel')
     def test_auth(self): self.run_download('auth')
     def test_auth_failure(self): self.run_download('authfail')
+    def test_auth_502_is_reported_without_retries(self): self.run_download('auth502')
     def test_line_limit(self): self.run_download('oversized_line')
 
     def test_catalog_over_1000_rows(self):
@@ -226,15 +270,15 @@ class ViewerTests(unittest.TestCase):
             db = pathlib.Path(temporary) / 'groups.db'
             with closing(sqlite3.connect(db)) as con:
                 con.execute('CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT UNIQUE, article_count INTEGER, first INTEGER, last INTEGER)')
-                con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT)')
+                con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT, refs TEXT)')
                 con.execute("INSERT INTO groups VALUES (1, 'comp.lang.c', 10, 1, 10)")
                 con.execute("INSERT INTO groups VALUES (2, 'alt.binaries.boneless', 5, 1, 5)")
-                con.execute("INSERT INTO articles VALUES (1, 'Post 1', 'alice', '2026-01-01', 'sci.math', '<1@test>')")
-                con.execute("INSERT INTO articles VALUES (2, 'Post 2', 'bob', '2026-01-01', 'alt.binaries.boneless', '<2@test>')")
+                con.execute("INSERT INTO articles VALUES (1, 'Post 1', 'alice', '2026-01-01', 'sci.math', '<1@test>', '')")
+                con.execute("INSERT INTO articles VALUES (2, 'Post 2', 'bob', '2026-01-01', 'alt.binaries.boneless', '<2@test>', '')")
                 con.commit()
             result = subprocess.run([DRIVER, 'groups', str(db)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ['alt.binaries.boneless', 'comp.lang.c', 'sci.math'])
+            self.assertEqual(result.stdout.splitlines(), ['alt.binaries.boneless', 'sci.math'])
 
     def test_queue_download_and_universal_search(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -243,15 +287,15 @@ class ViewerTests(unittest.TestCase):
             destination = root / 'out'
             destination.mkdir()
             with closing(sqlite3.connect(db)) as con:
-                con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT)')
+                con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT, refs TEXT)')
                 for part in range(1, 3):
-                    con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?)',
-                                (part, f'"alpha.bin" yEnc ({part}/2)', 'alice@example.com', '2026-04-20', 'alt.binaries.boneless', f'<{part}@test>'))
+                    con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
+                                (part, f'"alpha.bin" yEnc ({part}/2)', 'alice@example.com', '2026-04-20', 'alt.binaries.boneless', f'<{part}@test>', ''))
                 for part in range(1, 3):
-                    con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?)',
-                                (10 + part, f'"bravo.bin" yEnc ({part}/2)', 'carol@example.com', '2026-04-20', 'alt.binaries.test', f'<{10 + part}@test>'))
-                con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?)',
-                            (99, 'Plain text discussion note', 'dave@example.com', '2026-04-20', 'alt.discussion', '<note-99@test>'))
+                    con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
+                                (10 + part, f'"bravo.bin" yEnc ({part}/2)', 'carol@example.com', '2026-04-20', 'alt.binaries.test', f'<{10 + part}@test>', ''))
+                con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
+                            (99, 'Plain text discussion note', 'dave@example.com', '2026-04-20', 'alt.discussion', '<note-99@test>', ''))
                 con.commit()
 
             # Search files by filename, author, completeness
@@ -291,7 +335,104 @@ class ViewerTests(unittest.TestCase):
                     thread.join()
             self.assertEqual(qdl.returncode, 0, qdl.stderr)
             self.assertIn('QUEUE_OK 1/1', qdl.stdout)
+            self.assertIn(f'QUEUE_STATS 1 1 1 {len(DATA)} 4', qdl.stdout)
             self.assertEqual((destination / 'sample data.bin').read_bytes(), DATA)
+
+    def test_queue_downloads_120_files_in_parallel(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            db, destination, count = root / 'many.db', root / 'out', 120
+            database_many(db, count)
+            destination.mkdir()
+            with Server(1, 'many') as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                started = time.monotonic()
+                try:
+                    result = subprocess.run(
+                        [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                         str(server.server_address[1]), '2', '4'],
+                        capture_output=True, text=True, timeout=30
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+                elapsed = time.monotonic() - started
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('QUEUE_OK 120/120', result.stdout)
+            self.assertIn(f'QUEUE_STATS 120 120 120 {120 * len(DATA)} 4', result.stdout)
+            self.assertGreater(server.peak, 1)
+            self.assertLess(elapsed, 10)
+            self.assertEqual(len(list(destination.glob('file-*.bin'))), count)
+            self.assertTrue(all((destination / f'file-{i}.bin').read_bytes() == DATA
+                                for i in range(1, count + 1)))
+
+    def test_queue_reuses_authenticated_worker_connections(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            db, destination, count = root / 'many.db', root / 'out', 8
+            database_many(db, count)
+            destination.mkdir()
+            with Server(1, 'many') as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                env = os.environ.copy()
+                env.update(TEST_NNTP_USER='reader', TEST_NNTP_PASS='secret')
+                try:
+                    result = subprocess.run(
+                        [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                         str(server.server_address[1]), '2', '2'],
+                        capture_output=True, text=True, timeout=20, env=env
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('QUEUE_OK 8/8', result.stdout)
+            self.assertIn(f'QUEUE_STATS 8 8 8 {count * len(DATA)} 2', result.stdout)
+            self.assertEqual(server.auth_attempts, 2)
+
+    def test_filename_include_exclude_and_multiple_terms(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db = pathlib.Path(temporary) / 'search.db'
+            names = ['martin jazz.zip', 'martin.rar', 'alice jazz.zip', 'martin.txt']
+            database_named(db, names)
+
+            def search(mode, query):
+                result = subprocess.run([DRIVER, mode, str(db), query],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.splitlines()
+
+            def search_filenames(query):
+                return [line.split('"')[1] for line in search('search-files', query)]
+
+            self.assertEqual(search_filenames('file:.zip martin jazz'),
+                             ['martin jazz.zip'])
+            self.assertEqual(search_filenames('martin -file:.zip'),
+                             ['martin.rar', 'martin.txt'])
+            self.assertEqual(search_filenames('-martin'), ['alice jazz.zip'])
+            self.assertEqual(search('search-articles', 'file:.zip jazz'), ['1', '3'])
+
+            spam = subprocess.run([DRIVER, 'spam-check', 'Limited investment opportunity'],
+                                  capture_output=True, text=True, timeout=10)
+            clean = subprocess.run([DRIVER, 'spam-check', 'Jazz release 2026', 'Martin'],
+                                   capture_output=True, text=True, timeout=10)
+            self.assertEqual(spam.returncode, 0, spam.stderr)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertEqual(spam.stdout.strip(), '1')
+            self.assertEqual(clean.stdout.strip(), '0')
+
+    def test_cancel_interrupts_long_sqlite_count(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db = pathlib.Path(temporary) / 'slow.db'
+            database_slow_count(db)
+            started = time.monotonic()
+            result = subprocess.run([DRIVER, 'cancel-load', str(db), '30'],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), 'CANCELLED')
+            self.assertLess(time.monotonic() - started, 2)
 
     def test_2m_records_and_2m_queued_files_scale(self):
         result = subprocess.run([DRIVER, 'scale-check', '2000000'], capture_output=True, text=True, timeout=120)

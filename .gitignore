@@ -1,0 +1,15 @@
+/autom4te.cache/
+/build/
+/.deps/
+/gui/.deps/
+/src/.deps/
+/Makefile
+/config.h
+/config.log
+/config.status
+/config.h.in~
+/configure~
+/nntp2sql
+/isotope-viewer
+/hydrogen-group-viewer
+*.o

@@ -1,5 +1,5 @@
 /*
- * logging.c - Structured logging and error handling (beta 0.42)
+ * logging.c - Structured logging and error handling (nntp2sql beta 0.7)
  */
 #include "logging.h"
 #include <stdarg.h>

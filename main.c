@@ -25,6 +25,9 @@
  */
 
 #define _POSIX_C_SOURCE 200112L
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2382,6 +2385,7 @@ static const char *const HELP_LINES[] = {
     "  --progress-width N          Width of the progress bar in characters, 5-200 (default: 24).\n",
     "  --verbose                   Print informational messages as well as warnings and errors.\n",
     "  --log FILE                  Also append log messages to FILE.\n",
+    "  --version                   Print the nntp2sql version and exit.\n",
     "  --help, -h                  Show this reference. Running with no arguments does the same.\n",
     "\n",
     "Ctrl+C requests a clean stop: workers finish their current request and everything stored so far is\n",
@@ -2425,16 +2429,20 @@ static const char *const HELP_LINES[] = {
     "                              is copied across on first use.\n",
     "\n",
     "COMPANION PROGRAMS (each has its own icon and man page)\n",
-    "  isotope-viewer              GTK4 reader for what nntp2sql stored. Opening a database lists its groups;\n",
-    "                              a group's articles load when you pick it. Text posts are shown as threads;\n",
+    "  isotope-viewer (beta .3)    GTK4 reader for what nntp2sql stored. Headers stream into the list with\n",
+    "                              progress and a Stop loading control. Settings have their own window;\n",
+    "                              search combines space-separated AND terms, exclusions and filename-only\n",
+    "                              file: terms; the optional likely-spam filter is heuristic. Multi-file\n",
+    "                              queues download concurrently.\n",
+    "                              Text posts are shown as threads;\n",
     "                              Read article opens a window with the text and any image it carries, from\n",
     "                              which you can reply (NNTP POST, always confirmed first). yEnc files are\n",
     "                              queued and downloaded; a file is saved only when every part is present and\n",
     "                              its sizes and CRC32 check out, so files with missing parts are refused,\n",
     "                              never saved partly.\n",
-    "  hydrogen-group-viewer       GTK4 list of the groups table (see --list-groups), with filtering and\n",
+    "  hydrogen-group-viewer (beta .2) GTK4 list of the groups table (see --list-groups), with filtering and\n",
     "                              sorting.\n",
-    "  Both detect nntp2sql databases (news0, news1, ...) on SQLite, MySQL and PostgreSQL automatically and\n",
+    "  nntp2sql is beta 0.7. Both viewers detect nntp2sql databases (news0, news1, ...) on SQLite, MySQL and PostgreSQL\n",
     "  start from the saved settings.\n",
     "\n",
     "KNOWN ISSUES AND LIMITS\n",
@@ -2444,6 +2452,10 @@ static const char *const HELP_LINES[] = {
     "  - --since finds its start with a binary search on article dates, so it assumes dates rise roughly with\n",
     "    article numbers; a few badly dated posts can move the start slightly. It needs the server's XOVER.\n",
     "  - Article numbers on some servers are sparse; the group's article count is then only an estimate.\n",
+    "  - Isotope retains the selected group's headers in memory. Loading very large groups can take time;\n",
+    "    progress is streamed and Stop loading cancels the active read. MySQL uses its stored group count as\n",
+    "    an estimate rather than running a costly full count before loading.\n",
+    "  - Isotope's optional spam filter is heuristic and may hide wanted posts.\n",
     "  - Headers that are not valid UTF-8 are converted assuming Windows-1252, which is right for most old\n",
     "    newsreaders but can mis-render other legacy encodings.\n",
     "  - --save-config and --save-config-db keep the NNTP and database passwords in plain text.\n",
@@ -2826,6 +2838,14 @@ static void list_all_groups(DB *db, const char *host, const char *port, int use_
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+#ifdef PACKAGE_VERSION
+        printf("nntp2sql %s\n", PACKAGE_VERSION);
+#else
+        puts("nntp2sql 0.7-beta");
+#endif
+        return 0;
+    }
     if (argc == 1) usage_and_exit(argv[0], ERR_OK, NULL); /* no options: show the full reference */
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
@@ -2872,6 +2892,14 @@ int main(int argc, char **argv) {
     while (i < argc) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             usage_and_exit(argv[0], ERR_OK, NULL);
+        }
+        else if (strcmp(argv[i], "--version") == 0) {
+#ifdef PACKAGE_VERSION
+            printf("nntp2sql %s\n", PACKAGE_VERSION);
+#else
+            puts("nntp2sql 0.7-beta");
+#endif
+            return 0;
         }
         else if (strcmp(argv[i], "--host") == 0) {
             host = require_arg(argv[0], argc, argv, &i, "--host", 0);

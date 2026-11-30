@@ -1,5 +1,5 @@
 .\" Manual page for nntp2sql
-.TH NNTP2SQL 1 "2026-10-31" "nntp2sql (beta 0.50)" "User Commands"
+.TH NNTP2SQL 1 "2026-11-30" "nntp2sql beta 0.7" "User Commands"
 .SH NAME
 nntp2sql \- download Usenet (NNTP) article headers into a SQL database
 .SH SYNOPSIS
@@ -16,6 +16,9 @@ nntp2sql \- download Usenet (NNTP) article headers into a SQL database
 .br
 .B nntp2sql
 .B \-\-help
+.br
+.B nntp2sql
+.B \-\-version
 .PP
 Running
 .B nntp2sql
@@ -323,6 +326,44 @@ Also append log messages to
 .TP
 .BR \-\-help ", " \-h
 Show the option reference.
+.TP
+.B \-\-version
+Print the nntp2sql version and exit.
+.SH BUILDING
+Regenerate the Autotools files with
+.BR autoreconf -fi ,
+then configure and build outside the source directory:
+.PP
+.RS
+.nf
+mkdir -p build
+cd build
+../configure
+make
+.fi
+.RE
+.PP
+Use
+.B ../configure --enable-static
+to request static linking. Static archives and usable
+.B pkg-config --static
+metadata are required for every enabled dependency.
+.PP
+For a MinGW cross-build, set the target compiler, resource compiler and pkg-config wrapper, then pass the
+toolchain's host triplet, for example:
+.PP
+.RS
+.nf
+CC=x86_64-w64-mingw32-gcc \e
+WINDRES=x86_64-w64-mingw32-windres \e
+PKG_CONFIG=x86_64-w64-mingw32-pkg-config \e
+  ../configure --host=x86_64-w64-mingw32
+make
+.fi
+.RE
+.PP
+The cross pkg-config wrapper must resolve target libraries, not native build-machine libraries. Static
+cross-linking additionally requires target static archives.
 .SH CONFIGURATION AND DEFAULTS
 Command-line options always win. Below that, the server, port, group, threads and similar settings
 stored in the database override the config file, while the NNTP login from the config file wins over
@@ -544,6 +585,11 @@ exit before connecting to any server or database.
 .IP \(bu 2
 Only headers are downloaded. Article bodies and files are fetched by
 .BR isotope-viewer (1).
+.IP \(bu 2
+When Isotope loads a very large group, it streams headers and shows progress while retaining the selected
+group in memory. MySQL uses the stored group count as an estimate rather than running a potentially costly
+full count before loading; the estimate may differ from the actual row count. The MySQL client read timeout
+is disabled for streaming, and the Stop loading control cancels the active server query.
 .SH SEE ALSO
 .BR isotope\-viewer (1),
 .BR hydrogen\-group\-viewer (1),

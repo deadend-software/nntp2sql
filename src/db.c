@@ -1,5 +1,5 @@
 /*
- * db.c - Database abstraction (beta 0.42)
+ * db.c - Database abstraction (nntp2sql beta 0.7)
  */
 #include "db.h"
 #include "logging.h"

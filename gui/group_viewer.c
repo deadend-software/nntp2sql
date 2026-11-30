@@ -7,6 +7,8 @@
 #include "catalog.h"
 #include "icon.h"
 
+#define HYDROGEN_VERSION "beta .2"
+
 #define GROUP_TYPE_ROW (group_row_get_type())
 G_DECLARE_FINAL_TYPE(GroupRow, group_row, GROUP, ROW, GObject)
 struct _GroupRow {
@@ -463,8 +465,13 @@ static gboolean close_window(GtkWindow *window, gpointer data) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        g_print("hydrogen-group-viewer %s\n", HYDROGEN_VERSION);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         printf("Usage: hydrogen-group-viewer [--db-type sqlite|mysql|postgres [CONNECTION]]\n"
+               "       hydrogen-group-viewer --help | --version\n"
                "  SQLite:     path to a database file or a directory of them (default %s)\n"
                "  MySQL:      host,database,user,password,port (default %s)\n"
                "  PostgreSQL: host,database,user,password,port (default %s)\n",
@@ -488,7 +495,7 @@ int main(int argc, char **argv) {
     app.conn_by_type[2] = g_strdup(catalog_default_connection("postgres"));
 
     app.window = GTK_WINDOW(gtk_window_new());
-    gtk_window_set_title(app.window, "Hydrogen — Groups");
+    gtk_window_set_title(app.window, "Hydrogen beta .2 — Groups");
     gtk_window_set_default_size(app.window, 980, 720);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_margin_start(box, 16); gtk_widget_set_margin_end(box, 16);

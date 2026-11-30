@@ -1,13 +1,13 @@
-# nntp2sql (beta 0.50)
+# nntp2sql (beta 0.7)
 
 Download Usenet (NNTP) article headers into a SQL database, then browse, read and fetch them with
 GTK4 viewers. Everything is plain C and builds on macOS, Linux and BSD.
 
 | Program | What it is |
 |---|---|
-| `nntp2sql` | Command-line downloader: NNTP server → SQLite / MySQL / MariaDB / PostgreSQL |
-| `isotope-viewer` | GTK4 article and yEnc reader with group browsing, threaded text posts, separate article windows, replies, and a bottom download manager |
-| `hydrogen-group-viewer` | GTK4 group catalog reader for the `groups` table, with filtering and sortable name/count/range columns |
+| `nntp2sql` (beta 0.7) | Command-line downloader: NNTP server → SQLite / MySQL / MariaDB / PostgreSQL |
+| `isotope-viewer` (beta .3) | GTK4 article and yEnc reader with incremental database loading, filtering, threaded text posts, replies, and a concurrent download manager |
+| `hydrogen-group-viewer` (beta .2) | GTK4 group catalog reader for the `groups` table, with filtering and sortable name/count/range columns |
 
 Run `nntp2sql` with no arguments for the complete, always-current option reference. Man pages:
 `nntp2sql(1)`, `isotope-viewer(1)`, `hydrogen-group-viewer(1)`.
@@ -52,8 +52,19 @@ Run `nntp2sql` with no arguments for the complete, always-current option referen
 - HTML export of one group or a list of groups
 - Viewers detect nntp2sql databases (`news0`, `news1`, ...) automatically and start with connection
   strings that work on a default local MySQL, PostgreSQL or SQLite
-- isotope-viewer is the article and yEnc reader with threaded text posts, separate article windows, replies,
-  and a bottom download manager; hydrogen-group-viewer is the sortable group catalog reader
+- Isotope streams a selected group's headers into the list as they are read, shows elapsed-time and header
+  progress, and provides a Stop loading control. Large MySQL groups use the stored group count as an estimate
+  instead of waiting for a full-table count before any headers appear; the client read timeout is disabled
+  for streaming so a fixed timeout does not cut off a long read.
+- Isotope keeps connection/download options in a separate Settings window, with icon actions in the header bar.
+  Search accepts multiple ANDed terms, `-term` exclusions, and `file:term` filename-only terms; an optional,
+  persisted likely-spam heuristic can hide matching headers. Multi-file queues download concurrently, up to
+  the configured worker limit (1–64; default 4), and verify decoded sizes and CRC32 before saving. The download
+  manager reports per-file progress and speed, can download just the selected queued file, shows failures in a
+  separate window, and Clear queue cancels active downloads as well as removing pending items. Header loading
+  can continue during downloads, with independent cancellation and progress; the manager shows active worker
+  utilization and presents each verified result as one file.
+- Hydrogen is the sortable group catalog reader. Both viewers have separate `--version` output.
 
 ## Requirements
 
@@ -95,12 +106,28 @@ pkg install autoconf automake libtool pkgconf \
 ## Build
 ```sh
 autoreconf -fi
-./configure
+mkdir -p build
+cd build
+../configure
 make -j
 sudo make install        # installs the programs and their man pages
 ```
+- Build in a separate directory to keep generated files out of the source tree.
 - The viewers are built by default; disable them with `./configure --disable-viewer`.
 - PostgreSQL support is built into `nntp2sql` when `libpq` is found.
+- Use `./configure --enable-static` to statically link the executables. All enabled dependencies must provide
+  static libraries and usable `pkg-config --static` metadata.
+- For a MinGW cross-build, install the Windows-target compiler, libraries, and `pkg-config` wrapper, then use
+  Autoconf's host triplet (replace it with the one used by your toolchain):
+  ```sh
+  CC=x86_64-w64-mingw32-gcc \
+  WINDRES=x86_64-w64-mingw32-windres \
+  PKG_CONFIG=x86_64-w64-mingw32-pkg-config \
+      ./configure --host=x86_64-w64-mingw32
+  make
+  ```
+  `--host` selects the Windows resource rules; `PKG_CONFIG` must resolve Windows-target dependencies, not
+  the build machine's native libraries. Add `--enable-static` if the cross toolchain supplies static archives.
 
 ## Quick start
 
@@ -131,7 +158,7 @@ Run `./nntp2sql` for descriptions and defaults of every switch.
 | Groups and maintenance | `--list-groups`/`--all-groups` `--remove-duplicates`/`--dedupe` `--export-html` `--export-html-out` `--group-list` |
 | Creating a database | `--init-db` `--create-db` `--skeleton-db`/`--create-skeleton-db` |
 | Configuration | `--save-config` `--save-config-db` `--load-config`/`--read-config` `--load-config-db`/`--read-config-db` `--confirm-db-defaults`/`--ask-db-defaults` `--no-config` `--conf` `--write-conf` |
-| Output | `--progress-width` `--verbose` `--log` `--help` |
+| Output | `--progress-width` `--verbose` `--log` `--help` `--version` |
 
 `--list-groups`, `--remove-duplicates`, `--create-db`, `--skeleton-db`, `--write-conf`, `--save-config`,
 `--save-config-db` do their job and exit without downloading articles. `--load-config` and `--load-config-db`
@@ -219,9 +246,11 @@ in place), and the viewers read the old table whenever the new one is empty.
 
 ```sh
 ./isotope-viewer                                     # opens with the defaults; click Open
+./isotope-viewer --version                           # isotope-viewer beta .3
 ./isotope-viewer --db-type mysql "127.0.0.1,news0,root,,3306"
 ./isotope-viewer --db-type postgres "host=localhost dbname=news0 user=me password=pw"
 ./hydrogen-group-viewer --db-type sqlite news.db
+./hydrogen-group-viewer --version                   # hydrogen-group-viewer beta .2
 ```
 
 Connection strings, by backend: SQLite takes a file (or a folder of files); MySQL and PostgreSQL take
@@ -232,24 +261,34 @@ database is not there, the first nntp2sql database found is opened instead.
 
 ### isotope-viewer
 
-Isotope is the article and file reader for data collected by `nntp2sql`. It opens quickly by loading only the
-group list; choose a group to load its articles, or choose **All groups** when the database is small enough to
-hold everything in memory.
+Isotope (beta .3) is the article and file reader for data collected by `nntp2sql`. It opens quickly by loading
+only the group list; choose a group to load its articles, or choose **All groups** when the database is small
+enough to hold everything in memory. Headers are displayed as they arrive. The progress bar reports the number
+read and elapsed time; an available database total is marked as an estimate. **Stop loading** cancels the
+active read.
+
+The top header bar has icon buttons to detect databases, open/reload the selected database, and open Settings.
+Settings contains the database and NNTP connection details, worker count, and default download folder.
+Preferences and filters are remembered between runs.
 
 - **Files** lists yEnc files grouped from their parts; **Articles** lists individual posts; **Text articles**
   shows text posts as `References`-based discussion threads.
-- Search covers subject, filename, poster, group, date, Message-ID, article number, status, and queue state.
-  Incomplete or ambiguous yEnc files can be hidden.
+- Search terms are ANDed across subject, filename, poster, group, date, Message-ID, article number, status, and
+  queue state. Prefix a term with `-` to exclude it; prefix it with `file:` to search filenames only. For
+  example, `martin -live file:.zip -file:sample` includes matching Martin ZIP listings but excludes live and
+  sample filenames. The optional **Hide likely spam** filter is a header-only heuristic; it may hide wanted
+  posts. Incomplete or ambiguous yEnc files can also be hidden.
 - Double-click a post, or choose **Read article**, to open a separate reader window. It displays article
   headers and content, extracts supported MIME or inline yEnc images, provides zoom and Save image controls,
   and supports quoted replies through NNTP POST.
 - Checking a file adds it to the bottom **Download Manager**; unchecking removes it. The manager shows every
   queued/downloaded file, per-file progress, poster/date/size/state, sorting, stop, remove, delete, and clear
-  controls. Downloads are assembled and verified by size and CRC32 and never overwrite an existing file.
+  controls. Multi-file queues use up to the configured worker count (default 4, maximum 64); multipart pieces
+  are assembled and verified by size and CRC32. Existing files are never overwritten.
 
 ### hydrogen-group-viewer
 
-Hydrogen is the lightweight group catalog reader. It lists every row in the database's `groups` table with the
+Hydrogen (beta .2) is the lightweight group catalog reader. It lists every row in the database's `groups` table with the
 group name, estimated article count, first article number, and last article number. Populate that table with
 `nntp2sql --list-groups`, then use Hydrogen to filter group names and sort any column. It is useful for choosing
 which groups to load in Isotope and for checking whether a server's group list was imported successfully.
@@ -318,6 +357,10 @@ header bytes but does not make the provider generate article metadata faster.
   and an article that cannot be read during the search counts as older than your date.
 - **Sparse numbering.** Some servers number articles sparsely, so a group's stored article count (and the
   `--list-groups` estimate) can be much larger than the number of real articles.
+- **Very large viewer loads.** Isotope retains the selected group's headers in memory, so loading a huge group
+  can take time and substantial memory even though rows and progress appear while reading. MySQL progress uses
+  the stored `groups.article_count` as an estimate; it avoids a potentially expensive pre-count and may not
+  exactly match the number of article rows.
 - **Text encoding.** Non-UTF-8 header bytes are converted assuming Windows-1252.
 - **Plain-text passwords** in the config file and in the database's `<database>_settings` table.
 - **PostgreSQL** is the least exercised backend, and `--init-db` cannot create a PostgreSQL database.
@@ -327,7 +370,8 @@ header bytes but does not make the provider generate article metadata faster.
   *and* still on the server and the decoded sizes and CRC32 verify. With a missing part it refuses the file with
   a message and writes nothing (no partial file is left behind).
 - **isotope-viewer.** Loads one group's articles at a time (choosing "All groups" loads everything into
-  memory); threads use only the `References` header and only in Text articles mode; only the first image of
+  memory); the spam filter is a heuristic and can hide wanted posts; threads use only the `References` header
+  and only in Text articles mode; only the first image of
   an article is shown and uuencoded attachments are not decoded; images in file downloads are recognised by
   the file name in the subject; a download will not overwrite an existing file.
 - **Posting.** Replies only: no new threads, cancels or attachments; the server assigns the Message-ID and
@@ -343,7 +387,12 @@ header bytes but does not make the provider generate article metadata faster.
 Local integration tests that need no external NNTP account:
 ```sh
 python3 tests/test_threaded_download.py /path/to/built/nntp2sql
+gcc -DHAVE_CONFIG_H -I. -Isrc $(pkg-config --cflags glib-2.0 gio-2.0 mysqlclient libpq) \
+    tests/viewer_driver.c -o /tmp/nntp2sql-viewer-driver \
+    $(pkg-config --libs glib-2.0 gio-2.0 mysqlclient libpq) -lsqlite3 -lz -lssl -lcrypto
+python3 tests/test_viewer_download.py /path/to/viewer_driver
 ```
+The first suite also checks the CLI version output; both viewer executables support `--version` and `--help`.
 
 ## Source layout
 

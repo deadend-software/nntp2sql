@@ -1,5 +1,5 @@
 /*
- * nntp.c - NNTP networking helpers (beta .3)
+ * nntp.c - NNTP networking helpers (nntp2sql beta 0.7)
  */
 #include "nntp.h"
 #include "logging.h"

@@ -8,7 +8,18 @@ static gpointer cancel_later(gpointer data) {
     g_cancellable_cancel(r->cancel);
     return NULL;
 }
+static void count_catalog_row(gpointer data, const char *number, const char *subject,
+                              const char *author, const char *date, const char *group,
+                              const char *message, const char *refs) {
+    (void)number; (void)subject; (void)author; (void)date;
+    (void)group; (void)message; (void)refs;
+    (*(guint64 *)data)++;
+}
 int main(int argc, char **argv) {
+    if (argc >= 3 && !strcmp(argv[1], "spam-check")) {
+        g_print("%d\n", catalog_likely_spam(argv[2], argc >= 4 ? argv[3] : "") ? 1 : 0);
+        return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "defaults")) {
         g_print("sqlite=%s\n", catalog_default_connection("sqlite"));
         g_print("mysql=%s\n", catalog_default_connection("mysql"));
@@ -67,6 +78,54 @@ int main(int argc, char **argv) {
         g_object_unref(cancel);
         return 0;
     }
+    if (argc >= 4 && !strcmp(argv[1], "cancel-load")) {
+        GError *error = NULL;
+        GCancellable *load_cancel = g_cancellable_new();
+        CancelRequest request = {load_cancel, (guint)strtoul(argv[3], NULL, 10)};
+        GThread *thread = g_thread_new("cancel-load-test", cancel_later, &request);
+        NewsCatalog *catalog = catalog_load_ex("sqlite", argv[2], load_cancel, &error,
+                                                NULL, FALSE, NULL, NULL, NULL, NULL);
+        g_thread_join(thread);
+        g_object_unref(load_cancel);
+        if (catalog) {
+            catalog_free(catalog);
+            g_printerr("database read completed instead of cancelling\n");
+            return 1;
+        }
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            g_printerr("%s\n", error ? error->message : "database read failed without an error");
+            g_clear_error(&error);
+            return 1;
+        }
+        g_clear_error(&error);
+        g_print("CANCELLED\n");
+        return 0;
+    }
+    if (argc >= 5 && !strcmp(argv[1], "cancel-mysql-load")) {
+        GError *error = NULL;
+        GCancellable *load_cancel = g_cancellable_new();
+        CancelRequest request = {load_cancel, (guint)strtoul(argv[4], NULL, 10)};
+        GThread *thread = g_thread_new("cancel-mysql-load-test", cancel_later, &request);
+        guint64 loaded = 0;
+        NewsCatalog *catalog = catalog_load_ex("mysql", argv[2], load_cancel, &error,
+                                                argv[3], FALSE, count_catalog_row, &loaded,
+                                                NULL, NULL);
+        g_thread_join(thread);
+        g_object_unref(load_cancel);
+        if (catalog) {
+            catalog_free(catalog);
+            g_printerr("database read completed instead of cancelling\n");
+            return 1;
+        }
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            g_printerr("%s\n", error ? error->message : "database read failed without an error");
+            g_clear_error(&error);
+            return 1;
+        }
+        g_clear_error(&error);
+        g_print("CANCELLED %" G_GUINT64_FORMAT "\n", loaded);
+        return 0;
+    }
     if (argc < 3) return 2;
     if (!strcmp(argv[1], "scale-check")) {
         guint total = (guint)strtoul(argv[2], NULL, 10);
@@ -77,7 +136,7 @@ int main(int argc, char **argv) {
             g_snprintf(subj, sizeof(subj), "Release_%u \"payload_%u.bin\" yEnc (1/1)", i, i);
             g_snprintf(msg, sizeof(msg), "<part-%u@test>", i);
             catalog_add(c, num, subj, i % 2 == 0 ? "alice@example.com" : "bob@example.com",
-                        "2026-04-20", i % 3 == 0 ? "alt.binaries.boneless" : "alt.binaries.test", msg);
+                        "2026-04-20", i % 3 == 0 ? "alt.binaries.boneless" : "alt.binaries.test", msg, "");
         }
         GPtrArray *queue = g_ptr_array_sized_new(c->files->len);
         for (guint i = 0; i < c->files->len; ++i) {
@@ -144,8 +203,21 @@ int main(int argc, char **argv) {
         TransferProgress progress = {0}; g_mutex_init(&progress.mutex);
         char *summary = download_queued_files(queue, &s, &progress, cancel, &error);
         int result = summary ? 0 : 1;
-        if (summary) g_print("QUEUE_OK %u/%u %s\n", progress.files_done, progress.files_total, summary);
-        else g_printerr("%s\n", error ? error->message : "unknown failure");
+        if (summary) {
+            guint verified = 0, with_rate = 0;
+            guint64 file_bytes = 0;
+            for (guint i = 0; i < queue->len; ++i) {
+                NewsFile *file = g_ptr_array_index(queue, i);
+                if (file->saved_path && file->progress == 1.0 &&
+                    file->status && g_str_has_prefix(file->status, "Downloaded — complete"))
+                    verified++;
+                if (file->bytes_per_second > 0.0) with_rate++;
+                file_bytes += file->downloaded_bytes;
+            }
+            g_print("QUEUE_OK %u/%u %s\n", progress.files_done, progress.files_total, summary);
+            g_print("QUEUE_STATS %u %u %u %" G_GUINT64_FORMAT " %u\n",
+                    verified, with_rate, queue->len, file_bytes, progress.worker_peak);
+        } else g_printerr("%s\n", error ? error->message : "unknown failure");
         g_free(summary); g_ptr_array_unref(queue); g_clear_error(&error); g_mutex_clear(&progress.mutex);
         settings_clear(&s); catalog_free(c); g_object_unref(cancel);
         return result;
@@ -159,7 +231,7 @@ int main(int argc, char **argv) {
     TransferProgress progress = {0}; g_mutex_init(&progress.mutex);
     CancelRequest request = {cancel, argc > 8 ? (guint)atoi(argv[8]) : 0};
     GThread *thread = request.delay ? g_thread_new("cancel", cancel_later, &request) : NULL;
-    char *path = download_file(g_ptr_array_index(c->files, 0), &s, &progress, cancel, &error);
+    char *path = download_file(g_ptr_array_index(c->files, 0), &s, &progress, cancel, &error, FALSE, NULL);
     if (thread) g_thread_join(thread);
     int result = path ? 0 : 1;
     if (path) g_print("SAVED %s\n", path);

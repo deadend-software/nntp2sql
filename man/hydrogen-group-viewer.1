@@ -1,5 +1,5 @@
 .\" Manual page for hydrogen-group-viewer
-.TH HYDROGEN-GROUP-VIEWER 1 "2026-11-15" "nntp2sql (beta 0.50)" "User Commands"
+.TH HYDROGEN-GROUP-VIEWER 1 "2026-11-30" "hydrogen-group-viewer beta .2" "User Commands"
 .SH NAME
 hydrogen-group-viewer \- browse the newsgroups stored in an nntp2sql database
 .SH SYNOPSIS
@@ -9,6 +9,8 @@ hydrogen-group-viewer \- browse the newsgroups stored in an nntp2sql database
 .RI [ CONNECTION ]]
 .br
 .B hydrogen\-group\-viewer \-\-help
+.br
+.B hydrogen\-group\-viewer \-\-version
 .SH DESCRIPTION
 .B hydrogen\-group\-viewer
 is a read-only GTK4 group catalog reader. It lists every newsgroup in the
@@ -26,8 +28,13 @@ works on a default local installation, so it can be opened and used immediately.
 .BR \-\-db\-type " \fITYPE\fR [\fICONNECTION\fR]"
 Start on the given backend with an optional connection string.
 .TP
-.B \-\-help
+.BR \-\-help ", " \-h
 Print usage and the default connection strings.
+.TP
+.B \-\-version
+Print
+.B hydrogen-group-viewer beta .2
+and exit.
 .SH USING THE WINDOW
 .TP
 .B Backend dropdown

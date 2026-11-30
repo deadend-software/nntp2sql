@@ -603,6 +603,8 @@ WITH_MYSQL_FALSE
 WITH_MYSQL_TRUE
 WITH_SQLITE3_FALSE
 WITH_SQLITE3_TRUE
+WITH_ZLIB_FALSE
+WITH_ZLIB_TRUE
 WITH_OPENSSL_FALSE
 WITH_OPENSSL_TRUE
 PQ_LIBS
@@ -612,6 +614,8 @@ MYSQL_LIBS
 MYSQL_CFLAGS
 SQLITE3_LIBS
 SQLITE3_CFLAGS
+ZLIB_LIBS
+ZLIB_CFLAGS
 OPENSSL_LIBS
 OPENSSL_CFLAGS
 PKG_CONFIG_LIBDIR
@@ -622,6 +626,7 @@ HOST_WINDOWS_FALSE
 HOST_WINDOWS_TRUE
 HOST_DARWIN_FALSE
 HOST_DARWIN_TRUE
+STATIC_LDFLAGS
 BUILD_VIEWER_FALSE
 BUILD_VIEWER_TRUE
 am__fastdepCC_FALSE
@@ -649,7 +654,6 @@ AM_V
 CSCOPE
 ETAGS
 CTAGS
-am__tar_ignore_stderr
 am__untar
 am__tar
 AMTAR
@@ -727,6 +731,7 @@ enable_option_checking
 enable_silent_rules
 enable_dependency_tracking
 enable_viewer
+enable_static
 with_postgres
 '
       ac_precious_vars='build_alias
@@ -742,6 +747,8 @@ PKG_CONFIG_PATH
 PKG_CONFIG_LIBDIR
 OPENSSL_CFLAGS
 OPENSSL_LIBS
+ZLIB_CFLAGS
+ZLIB_LIBS
 SQLITE3_CFLAGS
 SQLITE3_LIBS
 MYSQL_CFLAGS
@@ -1382,6 +1389,8 @@ Optional Features:
   --disable-dependency-tracking
                           speeds up one-time build
   --enable-viewer         Build GTK viewer (isotope-viewer)
+  --enable-static         Link executables statically (requires static
+                          dependency libraries)
 
 Optional Packages:
   --with-PACKAGE[=ARG]    use PACKAGE [ARG=yes]
@@ -1405,6 +1414,8 @@ Some influential environment variables:
               C compiler flags for OPENSSL, overriding pkg-config
   OPENSSL_LIBS
               linker flags for OPENSSL, overriding pkg-config
+  ZLIB_CFLAGS C compiler flags for ZLIB, overriding pkg-config
+  ZLIB_LIBS   linker flags for ZLIB, overriding pkg-config
   SQLITE3_CFLAGS
               C compiler flags for SQLITE3, overriding pkg-config
   SQLITE3_LIBS
@@ -2320,7 +2331,7 @@ main (int argc, char **argv)
 ac_aux_files="compile missing install-sh config.guess config.sub"
 
 # Locations in which to look for auxiliary files.
-ac_aux_dir_candidates="${srcdir}${PATH_SEPARATOR}${srcdir}/..${PATH_SEPARATOR}${srcdir}/../.."
+ac_aux_dir_candidates="${srcdir}/build-aux"
 
 # Search for a directory containing all of the required auxiliary files,
 # $ac_aux_files, from the $PATH-style list $ac_aux_dir_candidates.
@@ -2584,7 +2595,8 @@ IFS=$ac_save_IFS
 case $host_os in *\ *) host_os=`printf '%s\n' "$host_os" | sed 's/ /-/g'`;; esac
 
 
-am__api_version='1.19'
+
+am__api_version='1.18'
 
 
   # Find a good install program.  We prefer a C program (faster),
@@ -3319,15 +3331,10 @@ mkdir_p='$(MKDIR_P)'
 
 # We need awk for the "check" target (and possibly the TAP driver).  The
 # system "awk" is bad on some platforms.
-# Always define AMTAR for backward compatibility.  It's still used
-# in the wild, let's not break things.
+# Always define AMTAR for backward compatibility.  Yes, it's still used
+# in the wild :-(  We should find a proper way to deprecate it ...
 AMTAR='$${TAR-tar}'
 
-
-# The dist rules treat anything $(am__tar) writes to standard error as
-# a failure (automake bug#19614).  Set this to "yes" for archivers that
-# write there when all is well; cpio reports a block count.
-am__tar_ignore_stderr=no
 
 # We'll loop over all known methods to create a tar archive until one works.
 _am_tools='gnutar plaintar pax cpio none'
@@ -3379,12 +3386,11 @@ printf %s "checking how to create a ustar tar archive... " >&6; }
   _am_tools=${am_cv_prog_tar_ustar-$_am_tools}
 
   for _am_tool in $_am_tools; do
-    am__tar_ignore_stderr=no
     case $_am_tool in
     gnutar)
       for _am_tar in tar gnutar gtar; do
-        { echo "$as_me:$LINENO: $_am_tar --version | grep GNU >/dev/null" >&5
-   ($_am_tar --version | grep GNU >/dev/null) >&5 2>&5
+        { echo "$as_me:$LINENO: $_am_tar --version" >&5
+   ($_am_tar --version) >&5 2>&5
    ac_status=$?
    echo "$as_me:$LINENO: \$? = $ac_status" >&5
    (exit $ac_status); } && break
@@ -3396,7 +3402,7 @@ printf %s "checking how to create a ustar tar archive... " >&6; }
     plaintar)
       # Must skip GNU tar: if it does not support --format= it doesn't create
       # ustar tarball either.
-      (tar --version | grep GNU) >/dev/null 2>&1 && continue
+      (tar --version) >/dev/null 2>&1 && continue
       am__tar='tar chf - "$$tardir"'
       am__tar_='tar chf - "$tardir"'
       am__untar='tar xf -'
@@ -3410,7 +3416,6 @@ printf %s "checking how to create a ustar tar archive... " >&6; }
       am__tar='find "$$tardir" -print | cpio -o -H ustar -L'
       am__tar_='find "$tardir" -print | cpio -o -H ustar -L'
       am__untar='cpio -i -H ustar -d'
-      am__tar_ignore_stderr=yes
       ;;
     none)
       am__tar=false
@@ -3459,7 +3464,6 @@ fi
 
   { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $am_cv_prog_tar_ustar" >&5
 printf '%s\n' "$am_cv_prog_tar_ustar" >&6; }
-
 
 
 
@@ -4844,6 +4848,21 @@ else
   BUILD_VIEWER_FALSE=
 fi
 
+# Check whether --enable-static was given.
+if test ${enable_static+y}
+then :
+  enableval=$enable_static;
+else case e in #(
+  e) enable_static=no ;;
+esac
+fi
+
+STATIC_LDFLAGS=
+if test "x$enable_static" = "xyes"
+then :
+  STATIC_LDFLAGS="-static"
+fi
+
 
 # Platform-specific icon support: the macOS Dock icon needs AppKit, a Windows .exe gets its icon from a resource.
 case "$host_os" in
@@ -5117,6 +5136,9 @@ printf '%s\n' "no" >&6; }
 		PKG_CONFIG=""
 	fi
 fi
+if test -z "$PKG_CONFIG"; then
+	as_fn_error $? "pkg-config not found" "$LINENO" 5
+fi
 
 pkg_failed=no
 { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for openssl" >&5
@@ -5187,6 +5209,77 @@ else
         { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
 printf '%s\n' "yes" >&6; }
         HAVE_OPENSSL=yes
+fi
+
+pkg_failed=no
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for zlib" >&5
+printf %s "checking for zlib... " >&6; }
+
+if test -n "$ZLIB_CFLAGS"; then
+    pkg_cv_ZLIB_CFLAGS="$ZLIB_CFLAGS"
+ elif test -n "$PKG_CONFIG"; then
+    if test -n "$PKG_CONFIG" && \
+    { { printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$PKG_CONFIG --exists --print-errors \"zlib\""; } >&5
+  ($PKG_CONFIG --exists --print-errors "zlib") 2>&5
+  ac_status=$?
+  printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+  test $ac_status = 0; }; then
+  pkg_cv_ZLIB_CFLAGS=`$PKG_CONFIG --cflags "zlib" 2>/dev/null`
+		      test "x$?" != "x0" && pkg_failed=yes
+else
+  pkg_failed=yes
+fi
+ else
+    pkg_failed=untried
+fi
+if test -n "$ZLIB_LIBS"; then
+    pkg_cv_ZLIB_LIBS="$ZLIB_LIBS"
+ elif test -n "$PKG_CONFIG"; then
+    if test -n "$PKG_CONFIG" && \
+    { { printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$PKG_CONFIG --exists --print-errors \"zlib\""; } >&5
+  ($PKG_CONFIG --exists --print-errors "zlib") 2>&5
+  ac_status=$?
+  printf '%s\n' "$as_me:${as_lineno-$LINENO}: \$? = $ac_status" >&5
+  test $ac_status = 0; }; then
+  pkg_cv_ZLIB_LIBS=`$PKG_CONFIG --libs "zlib" 2>/dev/null`
+		      test "x$?" != "x0" && pkg_failed=yes
+else
+  pkg_failed=yes
+fi
+ else
+    pkg_failed=untried
+fi
+
+
+
+if test $pkg_failed = yes; then
+        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+
+if $PKG_CONFIG --atleast-pkgconfig-version 0.20; then
+        _pkg_short_errors_supported=yes
+else
+        _pkg_short_errors_supported=no
+fi
+        if test $_pkg_short_errors_supported = yes; then
+                ZLIB_PKG_ERRORS=`$PKG_CONFIG --short-errors --print-errors --cflags --libs "zlib" 2>&1`
+        else
+                ZLIB_PKG_ERRORS=`$PKG_CONFIG --print-errors --cflags --libs "zlib" 2>&1`
+        fi
+        # Put the nasty error message in config.log where it belongs
+        echo "$ZLIB_PKG_ERRORS" >&5
+
+        as_fn_error $? "zlib is required for NNTP compression support" "$LINENO" 5
+elif test $pkg_failed = untried; then
+        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+        as_fn_error $? "zlib is required for NNTP compression support" "$LINENO" 5
+else
+        ZLIB_CFLAGS=$pkg_cv_ZLIB_CFLAGS
+        ZLIB_LIBS=$pkg_cv_ZLIB_LIBS
+        { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf '%s\n' "yes" >&6; }
+        HAVE_ZLIB=yes
 fi
 
 pkg_failed=no
@@ -5402,6 +5495,43 @@ printf '%s\n' "yes" >&6; }
         HAVE_GTK=yes
 fi
 
+# Request transitive dependency flags when statically linking.
+if test "x$enable_static" = "xyes"
+then :
+
+  if test "x$HAVE_OPENSSL" = "xyes"
+then :
+
+    OPENSSL_LIBS=`$PKG_CONFIG --static --libs openssl` ||
+      as_fn_error $? "pkg-config could not provide static OpenSSL libraries" "$LINENO" 5
+
+fi
+  ZLIB_LIBS=`$PKG_CONFIG --static --libs zlib` ||
+    as_fn_error $? "pkg-config could not provide static zlib libraries" "$LINENO" 5
+  if test "x$HAVE_SQLITE3" = "xyes"
+then :
+
+    SQLITE3_LIBS=`$PKG_CONFIG --static --libs sqlite3` ||
+      as_fn_error $? "pkg-config could not provide static SQLite libraries" "$LINENO" 5
+
+fi
+  if test "x$HAVE_MYSQL" = "xyes"
+then :
+
+    MYSQL_LIBS=`$PKG_CONFIG --static --libs mysqlclient` ||
+      as_fn_error $? "pkg-config could not provide static MySQL client libraries" "$LINENO" 5
+
+fi
+  if test "x$HAVE_GTK" = "xyes"
+then :
+
+    GTK_LIBS=`$PKG_CONFIG --static --libs gtk4` ||
+      as_fn_error $? "pkg-config could not provide static GTK4 libraries" "$LINENO" 5
+
+fi
+
+fi
+
 # Optional PostgreSQL
 
 # Check whether --with-postgres was given.
@@ -5492,6 +5622,15 @@ else case e in #(
  ;;
 esac
 fi
+if test "x$enable_static" = "xyes" && test "x$HAVE_PQ" = "xyes"
+then :
+
+  $PKG_CONFIG --exists libpq ||
+    as_fn_error $? "--enable-static with PostgreSQL requires libpq pkg-config metadata" "$LINENO" 5
+  PQ_LIBS=`$PKG_CONFIG --static --libs libpq` ||
+    as_fn_error $? "pkg-config could not provide static PostgreSQL libraries" "$LINENO" 5
+
+fi
 
 # Conditionals
  if test "$HAVE_OPENSSL" = "yes"; then
@@ -5500,6 +5639,14 @@ fi
 else
   WITH_OPENSSL_TRUE='#'
   WITH_OPENSSL_FALSE=
+fi
+
+ if test "$HAVE_ZLIB" = "yes"; then
+  WITH_ZLIB_TRUE=
+  WITH_ZLIB_FALSE='#'
+else
+  WITH_ZLIB_TRUE='#'
+  WITH_ZLIB_FALSE=
 fi
 
  if test "$HAVE_SQLITE3" = "yes"; then
@@ -5652,6 +5799,10 @@ Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${WITH_OPENSSL_TRUE}" && test -z "${WITH_OPENSSL_FALSE}"; then
   as_fn_error $? "conditional \"WITH_OPENSSL\" was never defined.
+Usually this means the macro was only invoked conditionally." "$LINENO" 5
+fi
+if test -z "${WITH_ZLIB_TRUE}" && test -z "${WITH_ZLIB_FALSE}"; then
+  as_fn_error $? "conditional \"WITH_ZLIB\" was never defined.
 Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${WITH_SQLITE3_TRUE}" && test -z "${WITH_SQLITE3_FALSE}"; then

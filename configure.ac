@@ -1,6 +1,7 @@
 AC_PREREQ([2.69])
-AC_INIT([nntp2sql],[0.50-beta],[support@example.com])
+AC_INIT([nntp2sql],[0.7-beta],[support@example.com])
 AC_CANONICAL_HOST
+AC_CONFIG_AUX_DIR([build-aux])
 AM_INIT_AUTOMAKE([foreign subdir-objects])
 AC_CONFIG_SRCDIR([src/export_html.c])
 AC_CONFIG_HEADERS([config.h])
@@ -11,6 +12,12 @@ AC_PROG_INSTALL
 # Option to build viewer
 AC_ARG_ENABLE([viewer], AS_HELP_STRING([--enable-viewer],[Build GTK viewer (isotope-viewer)]), [], [enable_viewer=yes])
 AM_CONDITIONAL([BUILD_VIEWER],[test "x$enable_viewer" = "xyes"])
+AC_ARG_ENABLE([static],
+  AS_HELP_STRING([--enable-static],[Link executables statically (requires static dependency libraries)]),
+  [], [enable_static=no])
+STATIC_LDFLAGS=
+AS_IF([test "x$enable_static" = "xyes"], [STATIC_LDFLAGS="-static"])
+AC_SUBST([STATIC_LDFLAGS])
 
 # Platform-specific icon support: the macOS Dock icon needs AppKit, a Windows .exe gets its icon from a resource.
 case "$host_os" in
@@ -41,6 +48,28 @@ PKG_CHECK_MODULES([SQLITE3],[sqlite3],[HAVE_SQLITE3=yes],[HAVE_SQLITE3=no])
 PKG_CHECK_MODULES([MYSQL],[mysqlclient],[HAVE_MYSQL=yes],[HAVE_MYSQL=no])
 PKG_CHECK_MODULES([GTK],[gtk4],[HAVE_GTK=yes],[HAVE_GTK=no])
 
+# Request transitive dependency flags when statically linking.
+AS_IF([test "x$enable_static" = "xyes"], [
+  AS_IF([test "x$HAVE_OPENSSL" = "xyes"], [
+    OPENSSL_LIBS=`$PKG_CONFIG --static --libs openssl` ||
+      AC_MSG_ERROR([pkg-config could not provide static OpenSSL libraries])
+  ])
+  ZLIB_LIBS=`$PKG_CONFIG --static --libs zlib` ||
+    AC_MSG_ERROR([pkg-config could not provide static zlib libraries])
+  AS_IF([test "x$HAVE_SQLITE3" = "xyes"], [
+    SQLITE3_LIBS=`$PKG_CONFIG --static --libs sqlite3` ||
+      AC_MSG_ERROR([pkg-config could not provide static SQLite libraries])
+  ])
+  AS_IF([test "x$HAVE_MYSQL" = "xyes"], [
+    MYSQL_LIBS=`$PKG_CONFIG --static --libs mysqlclient` ||
+      AC_MSG_ERROR([pkg-config could not provide static MySQL client libraries])
+  ])
+  AS_IF([test "x$HAVE_GTK" = "xyes"], [
+    GTK_LIBS=`$PKG_CONFIG --static --libs gtk4` ||
+      AC_MSG_ERROR([pkg-config could not provide static GTK4 libraries])
+  ])
+])
+
 # Optional PostgreSQL
 AC_ARG_WITH([postgres], AS_HELP_STRING([--with-postgres],[Enable PostgreSQL via libpq]),[],[with_postgres=yes])
 AS_IF([test "x$with_postgres" = "xyes"], [
@@ -53,6 +82,12 @@ AS_IF([test "x$with_postgres" = "xyes"], [
   ])
 ], [
   AC_SUBST([PQ_LIBS],[""])
+])
+AS_IF([test "x$enable_static" = "xyes" && test "x$HAVE_PQ" = "xyes"], [
+  $PKG_CONFIG --exists libpq ||
+    AC_MSG_ERROR([--enable-static with PostgreSQL requires libpq pkg-config metadata])
+  PQ_LIBS=`$PKG_CONFIG --static --libs libpq` ||
+    AC_MSG_ERROR([pkg-config could not provide static PostgreSQL libraries])
 ])
 
 # Conditionals

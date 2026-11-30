@@ -18,17 +18,20 @@ typedef struct {
     guint done, total;
     guint files_done, files_total;
     guint64 bytes;
+    guint active_workers, worker_limit, worker_peak;
     const char *current_title;
 } TransferProgress;
 typedef struct {
     GIOStream *stream;
     GBufferedInputStream *input;
     GCancellable *cancel;
+    char *last_response;
 } NewsConnection;
 typedef struct {
     NewsArticle *article;
-    char *path;
     YencDecoder decoder;
+    guint64 reported_bytes;
+    gboolean output_positioned;
     GError *error;
 } PartJob;
 typedef struct {
@@ -36,8 +39,11 @@ typedef struct {
     GMutex mutex;
     const TransferSettings *settings;
     TransferProgress *progress;
+    NewsFile *file;
+    guint file_done;
     GCancellable *cancel;
-    const char *temporary;
+    NewsConnection *reuse_connection;
+    const char *output_path;
 } TransferPool;
 
 static void settings_clear(TransferSettings *s) {
@@ -46,6 +52,7 @@ static void settings_clear(TransferSettings *s) {
 static void news_close(NewsConnection *n) {
     g_clear_object(&n->input);
     if (n->stream) { g_io_stream_close(n->stream, NULL, NULL); g_clear_object(&n->stream); }
+    g_clear_pointer(&n->last_response, g_free);
 }
 /* Bounded, binary-safe line reader; yEnc data must never pass through strlen. */
 static GByteArray *news_line(NewsConnection *n, GError **error) {
@@ -73,6 +80,8 @@ static int news_response(NewsConnection *n, GError **error) {
     if (line->len >= 3 && g_ascii_isdigit(line->data[0]) && g_ascii_isdigit(line->data[1]) && g_ascii_isdigit(line->data[2]))
         code = (line->data[0]-'0')*100 + (line->data[1]-'0')*10 + line->data[2]-'0';
     else yenc_error(error, "Invalid NNTP status");
+    g_free(n->last_response);
+    n->last_response = g_utf8_make_valid((const char *)line->data, (gssize)line->len);
     g_byte_array_unref(line); return code;
 }
 static int news_command(NewsConnection *n, const char *command, GError **error) {
@@ -86,6 +95,8 @@ static gboolean no_newline(const char *s) {
 }
 static gboolean news_connect(NewsConnection *n, const TransferSettings *s, GCancellable *cancel, GError **error) {
     n->cancel = cancel;
+    const char *stage = "server greeting";
+    gboolean authentication_stage = FALSE;
     if (!s->host || !*s->host || !no_newline(s->user) || !no_newline(s->password))
         return yenc_error(error, "Invalid NNTP host or credentials");
     GSocketClient *client = g_socket_client_new();
@@ -99,6 +110,7 @@ static gboolean news_connect(NewsConnection *n, const TransferSettings *s, GCanc
     int code = news_response(n, error);
     if (code != 200 && code != 201) goto rejected;
     if (s->security == 1) {
+        stage = "STARTTLS negotiation";
         code = news_command(n, "STARTTLS", error);
         if (code != 382) goto rejected;
         GSocketConnectable *identity = g_network_address_new(s->host, (guint16)s->port);
@@ -110,9 +122,12 @@ static gboolean news_connect(NewsConnection *n, const TransferSettings *s, GCanc
         n->input = G_BUFFERED_INPUT_STREAM(g_buffered_input_stream_new(g_io_stream_get_input_stream(n->stream)));
     }
     if (*s->user) {
+        stage = "AUTHINFO USER";
+        authentication_stage = TRUE;
         char *command = g_strconcat("AUTHINFO USER ", s->user, NULL);
         code = news_command(n, command, error); g_free(command);
         if (code == 381) {
+            stage = "AUTHINFO PASS";
             command = g_strconcat("AUTHINFO PASS ", s->password, NULL);
             code = news_command(n, command, error); g_free(command);
         }
@@ -120,7 +135,15 @@ static gboolean news_connect(NewsConnection *n, const TransferSettings *s, GCanc
     }
     return TRUE;
 rejected:
-    if (!error || !*error) g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "NNTP connection/authentication rejected (%d)", code);
+    if (!error || !*error) {
+        GIOErrorEnum error_code = code == 502 || (authentication_stage &&
+            (code == 480 || code == 481 || code == 482)) ?
+            G_IO_ERROR_PERMISSION_DENIED : G_IO_ERROR_FAILED;
+        if (n->last_response)
+            g_set_error(error, G_IO_ERROR, error_code, "NNTP %s rejected: %s", stage, n->last_response);
+        else
+            g_set_error(error, G_IO_ERROR, error_code, "NNTP %s rejected (response %d)", stage, code);
+    }
     news_close(n); return FALSE;
 }
 static gboolean news_body(NewsConnection *n, NewsArticle *a, GError **error) {
@@ -136,17 +159,25 @@ static gboolean news_body(NewsConnection *n, NewsArticle *a, GError **error) {
         command = g_strconcat("GROUP ", a->group, NULL);
         int code = news_command(n, command, error); g_free(command);
         if (code != 211) {
-            if (!error || !*error) g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "NNTP group unavailable (%d)", code);
+            if (!error || !*error) g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                                               "NNTP GROUP rejected: %s",
+                                               n->last_response ? n->last_response : "no response");
             return FALSE;
         }
         command = g_strdup_printf("BODY %" G_GINT64_FORMAT, a->number);
     }
     int code = news_command(n, command, error); g_free(command);
     if (code == 222) return TRUE;
-    if (!error || !*error) g_set_error(error, G_IO_ERROR, code == 430 || code == 423 ? G_IO_ERROR_NOT_FOUND : G_IO_ERROR_FAILED, "Article body unavailable (%d)", code);
+    if (!error || !*error) {
+        GIOErrorEnum error_code = code == 430 || code == 423 ? G_IO_ERROR_NOT_FOUND :
+                                  code == 480 || code == 502 ? G_IO_ERROR_PERMISSION_DENIED :
+                                  G_IO_ERROR_FAILED;
+        g_set_error(error, G_IO_ERROR, error_code, "NNTP BODY rejected: %s",
+                    n->last_response ? n->last_response : "no response");
+    }
     return FALSE;
 }
-static gboolean fetch_part(NewsConnection *n, PartJob *job, GError **error) {
+static gboolean fetch_part(NewsConnection *n, PartJob *job, TransferPool *pool, GError **error) {
     if (!news_body(n, job->article, error)) return FALSE;
     for (;;) {
         GByteArray *line = news_line(n, error);
@@ -160,11 +191,40 @@ static gboolean fetch_part(NewsConnection *n, PartJob *job, GError **error) {
         gboolean ok = yenc_line(&job->decoder, bytes, length, job->article->part, job->article->total, error);
         g_byte_array_unref(line);
         if (!ok) return FALSE;
+        if (job->decoder.ranged && !job->output_positioned) {
+            if (fseeko(job->decoder.output, (off_t)(job->decoder.begin - 1), SEEK_SET) != 0) {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Seeking output file: %s", g_strerror(errno));
+                return FALSE;
+            }
+            job->output_positioned = TRUE;
+        }
+        if (job->decoder.written > job->reported_bytes) {
+            guint64 delta = job->decoder.written - job->reported_bytes;
+            job->reported_bytes = job->decoder.written;
+            g_mutex_lock(&pool->progress->mutex);
+            pool->progress->bytes += delta;
+            pool->file->downloaded_bytes += delta;
+            if (job->decoder.size) pool->file->size = job->decoder.size;
+            gint64 elapsed = g_get_monotonic_time() - pool->file->transfer_started;
+            if (elapsed > 0) pool->file->bytes_per_second =
+                (double)pool->file->downloaded_bytes * 1000000.0 / (double)elapsed;
+            if (pool->file->size) {
+                pool->file->progress = MIN((double)pool->file->downloaded_bytes /
+                                           (double)pool->file->size, 0.99);
+            }
+            g_mutex_unlock(&pool->progress->mutex);
+        }
     }
 }
 static gpointer part_worker(gpointer data) {
     TransferPool *pool = data;
-    NewsConnection connection = {0};
+    g_mutex_lock(&pool->progress->mutex);
+    pool->progress->active_workers++;
+    pool->progress->worker_peak = MAX(pool->progress->worker_peak,
+                                      pool->progress->active_workers);
+    g_mutex_unlock(&pool->progress->mutex);
+    NewsConnection local_connection = {0};
+    NewsConnection *connection = pool->reuse_connection ? pool->reuse_connection : &local_connection;
     for (;;) {
         g_mutex_lock(&pool->mutex);
         PartJob *job = g_queue_pop_head(&pool->jobs);
@@ -174,27 +234,44 @@ static gpointer part_worker(gpointer data) {
             g_clear_error(&job->error);
             if (g_cancellable_set_error_if_cancelled(pool->cancel, &job->error)) break;
             g_free(job->decoder.name); memset(&job->decoder, 0, sizeof(job->decoder));
-            if (!connection.stream && !news_connect(&connection, pool->settings, pool->cancel, &job->error)) continue;
-            job->decoder.output = g_fopen(job->path, "wb");
+            job->reported_bytes = 0;
+            job->output_positioned = FALSE;
+            if (!connection->stream && !news_connect(connection, pool->settings, pool->cancel, &job->error)) {
+                if (g_error_matches(job->error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+                    g_error_matches(job->error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED)) break;
+                continue;
+            }
+            job->decoder.output = g_fopen(pool->output_path, "r+b");
             if (!job->decoder.output) {
                 g_set_error(&job->error, G_IO_ERROR, G_IO_ERROR_FAILED, "Opening part file: %s", g_strerror(errno)); break;
             }
-            gboolean ok = fetch_part(&connection, job, &job->error);
+            gboolean ok = fetch_part(connection, job, pool, &job->error);
             if (fclose(job->decoder.output) && ok) {
                 g_set_error(&job->error, G_IO_ERROR, G_IO_ERROR_FAILED, "Flushing part file: %s", g_strerror(errno)); ok = FALSE;
             }
             job->decoder.output = NULL;
             if (ok) break;
-            news_close(&connection);
+            news_close(connection);
             if (g_error_matches(job->error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
-                g_error_matches(job->error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) break;
+                g_error_matches(job->error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ||
+                g_error_matches(job->error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED)) break;
         }
         g_mutex_lock(&pool->progress->mutex);
         pool->progress->done++;
-        if (!job->error) pool->progress->bytes += job->decoder.written;
+        pool->file_done++;
+        if (pool->file->size)
+            pool->file->progress = MIN((double)pool->file->downloaded_bytes /
+                                       (double)pool->file->size, 0.99);
+        else
+            pool->file->progress = pool->file->total ? (double)pool->file_done /
+                                       pool->file->total : 0.0;
         g_mutex_unlock(&pool->progress->mutex);
     }
-    news_close(&connection); return NULL;
+    if (!pool->reuse_connection) news_close(connection);
+    g_mutex_lock(&pool->progress->mutex);
+    pool->progress->active_workers--;
+    g_mutex_unlock(&pool->progress->mutex);
+    return NULL;
 }
 static gint offset_compare(gconstpointer a, gconstpointer b, gpointer unused) {
     (void)unused; guint64 x = *(const guint64 *)a, y = *(const guint64 *)b;
@@ -202,39 +279,50 @@ static gint offset_compare(gconstpointer a, gconstpointer b, gpointer unused) {
 }
 static void part_job_free(gpointer value) {
     PartJob *job = value;
-    if (job->path) g_unlink(job->path);
-    g_free(job->path); g_free(job->decoder.name); g_clear_error(&job->error); g_free(job);
+    g_free(job->decoder.name); g_clear_error(&job->error); g_free(job);
 }
-typedef struct {
-    FILE *output;
-    guint64 next;
-    guint32 crc;
-    GCancellable *cancel;
-    GError **error;
-    gboolean ok;
-} Assembly;
-static gboolean assemble_part(gpointer key, gpointer value, gpointer data) {
-    (void)key;
-    PartJob *job = value; Assembly *a = data;
-    if (job->decoder.begin != a->next) { a->ok = yenc_error(a->error, "Missing or overlapping yEnc byte ranges"); return TRUE; }
-    FILE *input = g_fopen(job->path, "rb");
-    if (!input) { g_set_error(a->error, G_IO_ERROR, G_IO_ERROR_FAILED, "Opening decoded part: %s", g_strerror(errno)); a->ok = FALSE; return TRUE; }
-    guint8 buffer[65536]; size_t count;
-    while ((count = fread(buffer, 1, sizeof(buffer), input))) {
-        if (g_cancellable_set_error_if_cancelled(a->cancel, a->error)) { a->ok = FALSE; break; }
-        if (fwrite(buffer, 1, count, a->output) != count) {
-            g_set_error(a->error, G_IO_ERROR, G_IO_ERROR_FAILED, "Writing output: %s", g_strerror(errno)); a->ok = FALSE; break;
-        }
-        a->crc = (guint32)crc32(a->crc, buffer, (uInt)count);
+static gboolean verify_assembled_file(const char *path, GTree *ranges, guint64 size,
+                                      gboolean has_full_crc, guint32 full_crc,
+                                      GCancellable *cancel, GError **error) {
+    guint64 next = 1;
+    for (GTreeNode *node = g_tree_node_first(ranges); node; node = g_tree_node_next(node)) {
+        PartJob *job = g_tree_node_value(node);
+        if (job->decoder.begin != next)
+            return yenc_error(error, "Missing or overlapping yEnc byte ranges");
+        next = job->decoder.end + 1;
     }
-    if (ferror(input) && a->ok) { g_set_error_literal(a->error, G_IO_ERROR, G_IO_ERROR_FAILED, "Reading decoded part failed"); a->ok = FALSE; }
-    fclose(input);
-    a->next = job->decoder.end + 1;
-    return !a->ok;
+    if (next != size + 1) return yenc_error(error, "Incomplete yEnc file byte ranges");
+    FILE *input = g_fopen(path, "rb");
+    if (!input) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Opening assembled file: %s", g_strerror(errno));
+        return FALSE;
+    }
+    guint8 buffer[65536];
+    guint64 read_bytes = 0;
+    guint32 crc = (guint32)crc32(0, NULL, 0);
+    size_t count;
+    gboolean ok = TRUE;
+    while ((count = fread(buffer, 1, sizeof(buffer), input))) {
+        if (g_cancellable_set_error_if_cancelled(cancel, error)) { ok = FALSE; break; }
+        read_bytes += count;
+        crc = (guint32)crc32(crc, buffer, (uInt)count);
+    }
+    if (ferror(input) && ok) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Reading assembled file failed");
+        ok = FALSE;
+    }
+    if (fclose(input) && ok) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Closing assembled file failed");
+        ok = FALSE;
+    }
+    if (ok && (read_bytes != size || (has_full_crc && crc != full_crc)))
+        return yenc_error(error, "Final size or full-file CRC32 verification failed");
+    return ok;
 }
 /* Synchronous coordinator, called from a GTask, never the GTK thread. */
 static char *download_file(NewsFile *file, const TransferSettings *settings,
-                           TransferProgress *progress, GCancellable *cancel, GError **error) {
+                           TransferProgress *progress, GCancellable *cancel, GError **error,
+                           gboolean aggregate_progress, NewsConnection *reuse_connection) {
     if (!file_has_headers(file)) { yenc_error(error, "Cannot download: missing or ambiguous part headers"); return NULL; }
     if (!settings->workers || settings->workers > 64 || !settings->port || settings->port > 65535 ||
         settings->retries > 10 || settings->security > 2) { yenc_error(error, "Invalid download settings"); return NULL; }
@@ -243,26 +331,54 @@ static char *download_file(NewsFile *file, const TransferSettings *settings,
     }
     char *temporary = g_build_filename(settings->directory, ".nntp2sql-XXXXXX", NULL);
     if (!g_mkdtemp(temporary)) { g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Staging folder: %s", g_strerror(errno)); g_free(temporary); return NULL; }
+    char *assembled = g_build_filename(temporary, "assembled", NULL);
+    FILE *initial = g_fopen(assembled, "wb");
+    if (!initial) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Creating output: %s", g_strerror(errno));
+        g_free(assembled); g_rmdir(temporary); g_free(temporary);
+        return NULL;
+    }
+    if (fclose(initial)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Closing output: %s", g_strerror(errno));
+        g_unlink(assembled); g_free(assembled); g_rmdir(temporary); g_free(temporary);
+        return NULL;
+    }
     TransferPool pool = {0};
     g_mutex_init(&pool.mutex); g_queue_init(&pool.jobs);
-    pool.settings = settings; pool.progress = progress; pool.cancel = cancel; pool.temporary = temporary;
+    pool.settings = settings; pool.progress = progress; pool.file = file;
+    pool.cancel = cancel; pool.reuse_connection = reuse_connection; pool.output_path = assembled;
     GPtrArray *jobs = g_ptr_array_new_with_free_func(part_job_free);
     for (guint i = 1; i <= file->total; ++i) {
         PartJob *job = g_new0(PartJob, 1);
         job->article = g_tree_lookup(file->parts, GUINT_TO_POINTER(i));
-        char *leaf = g_strdup_printf("%u.part", i); job->path = g_build_filename(temporary, leaf, NULL); g_free(leaf);
         g_ptr_array_add(jobs, job); g_queue_push_tail(&pool.jobs, job);
     }
-    g_mutex_lock(&progress->mutex); progress->done = 0; progress->total = file->total; progress->current_title = file->title; g_mutex_unlock(&progress->mutex);
-    GThread *threads[64]; guint started = 0;
-    for (guint i = 0; i < MIN(settings->workers, file->total); ++i) {
-        GError *thread_error = NULL;
-        GThread *thread = g_thread_try_new("yenc-part", part_worker, &pool, &thread_error);
-        if (thread) threads[started++] = thread;
-        g_clear_error(&thread_error);
+    g_mutex_lock(&progress->mutex);
+    file->downloaded_bytes = 0;
+    file->bytes_per_second = 0.0;
+    file->transfer_started = g_get_monotonic_time();
+    file->progress = 0.0;
+    file->size = 0;
+    if (!aggregate_progress) {
+        progress->done = 0;
+        progress->total = file->total;
+        progress->current_title = file->title;
     }
-    if (!started) part_worker(&pool);
-    for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
+    g_mutex_unlock(&progress->mutex);
+    GThread *threads[64]; guint started = 0;
+    if (settings->workers == 1) {
+        part_worker(&pool);
+    } else {
+        for (guint i = 0; i < MIN(settings->workers, file->total); ++i) {
+            GError *thread_error = NULL;
+            GThread *thread = g_thread_try_new("yenc-part", part_worker, &pool, &thread_error);
+            if (thread) threads[started++] = thread;
+            else if (thread_error) g_warning("Could not start a yEnc part worker: %s", thread_error->message);
+            g_clear_error(&thread_error);
+        }
+        if (!started) part_worker(&pool);
+        for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
+    }
     GTree *ranges = g_tree_new_full(offset_compare, NULL, NULL, NULL);
     gboolean ok = !g_cancellable_set_error_if_cancelled(cancel, error);
     PartJob *first = g_ptr_array_index(jobs, 0);
@@ -278,32 +394,103 @@ static char *download_file(NewsFile *file, const TransferSettings *settings,
         }
         g_tree_insert(ranges, &job->decoder.begin, job);
     }
-    char *assembled = g_build_filename(temporary, "assembled", NULL), *result = NULL;
+    char *result = NULL;
+    if (ok) ok = verify_assembled_file(assembled, ranges, first->decoder.size,
+                                       has_full_crc, full_crc, cancel, error);
     if (ok) {
-        FILE *output = g_fopen(assembled, "wb");
-        if (!output) { g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Creating output: %s", g_strerror(errno)); ok = FALSE; }
-        else {
-            Assembly a = {output, 1, (guint32)crc32(0, NULL, 0), cancel, error, TRUE};
-            g_tree_foreach(ranges, assemble_part, &a);
-            ok = a.ok;
-            if (ok && (a.next != first->decoder.size + 1 || (has_full_crc && a.crc != full_crc)))
-                ok = yenc_error(error, "Final size or full-file CRC32 verification failed");
-            if (ok && (fflush(output) || fsync(fileno(output)))) { g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Flushing output: %s", g_strerror(errno)); ok = FALSE; }
-            if (fclose(output) && ok) { g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Closing output failed"); ok = FALSE; }
+        FILE *output = g_fopen(assembled, "r+b");
+        if (!output) {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Opening output for flush: %s", g_strerror(errno));
+            ok = FALSE;
+        } else {
+            if (fflush(output) || fsync(fileno(output))) {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Flushing output: %s", g_strerror(errno));
+                ok = FALSE;
+            }
+            if (fclose(output) && ok) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Closing output failed");
+                ok = FALSE;
+            }
         }
     }
     if (ok && !g_cancellable_set_error_if_cancelled(cancel, error)) {
-        file->size = first->decoder.size;
         char *destination = g_build_filename(settings->directory, first->decoder.name, NULL);
         /* Hard-link publication is atomic and refuses to replace an existing file.
          * Staging is on the same filesystem as the selected destination. */
-        if (link(assembled, destination) == 0) result = destination;
+        if (link(assembled, destination) == 0) {
+            result = destination;
+            g_mutex_lock(&progress->mutex);
+            file->size = first->decoder.size;
+            g_mutex_unlock(&progress->mutex);
+        }
         else { g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Saving file (existing files are not overwritten): %s", g_strerror(errno)); g_free(destination); }
     }
     g_unlink(assembled); g_free(assembled); g_tree_destroy(ranges);
     g_ptr_array_unref(jobs); g_queue_clear(&pool.jobs); g_mutex_clear(&pool.mutex);
     g_rmdir(temporary); g_free(temporary);
     return result;
+}
+
+typedef struct {
+    GPtrArray *files;
+    const TransferSettings *settings;
+    TransferProgress *progress;
+    GCancellable *cancel;
+    GMutex mutex;
+    guint next_file, succeeded;
+    GError *first_error;
+} QueueDownload;
+
+static gpointer queue_file_worker(gpointer data) {
+    QueueDownload *queue = data;
+    NewsConnection connection = {0};
+    for (;;) {
+        g_mutex_lock(&queue->mutex);
+        guint index = queue->next_file++;
+        g_mutex_unlock(&queue->mutex);
+        if (index >= queue->files->len || g_cancellable_is_cancelled(queue->cancel)) break;
+
+        NewsFile *file = g_ptr_array_index(queue->files, index);
+        gint64 started = g_get_monotonic_time();
+        g_mutex_lock(&queue->progress->mutex);
+        file->downloading = TRUE;
+        file->progress = 0.0;
+        g_mutex_unlock(&queue->progress->mutex);
+
+        TransferSettings single_worker = *queue->settings;
+        single_worker.workers = 1;
+        GError *file_error = NULL;
+        char *saved = download_file(file, &single_worker, queue->progress, queue->cancel,
+                                    &file_error, TRUE, &connection);
+        g_mutex_lock(&queue->progress->mutex);
+        file->elapsed = (g_get_monotonic_time() - started) / 1000000.0;
+        file->downloading = FALSE;
+        g_free(file->status);
+        if (saved) {
+            file->progress = 1.0;
+            file->status = g_strdup("Downloaded — complete; size and CRC32 verified");
+            g_free(file->saved_path);
+            file->saved_path = g_strdup(saved);
+            file->queued = FALSE;
+        } else {
+            file->status = g_strdup_printf("Incomplete — %s",
+                                           file_error ? file_error->message : "Download failed");
+        }
+        queue->progress->files_done++;
+        g_mutex_unlock(&queue->progress->mutex);
+
+        g_mutex_lock(&queue->mutex);
+        if (saved) queue->succeeded++;
+        else if (!queue->first_error && file_error) {
+            queue->first_error = file_error;
+            file_error = NULL;
+        }
+        g_mutex_unlock(&queue->mutex);
+        g_clear_error(&file_error);
+        g_free(saved);
+    }
+    news_close(&connection);
+    return NULL;
 }
 
 /* Batch/queue coordinator capable of processing upwards of 2,000,000 queued files. */
@@ -313,10 +500,61 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
         yenc_error(error, "No files in download queue");
         return NULL;
     }
+    if (!settings->workers || settings->workers > 64) {
+        yenc_error(error, "Invalid download worker count");
+        return NULL;
+    }
     g_mutex_lock(&progress->mutex);
     progress->files_done = 0;
     progress->files_total = files->len;
+    progress->done = 0;
+    progress->total = 0;
+    progress->bytes = 0;
+    progress->active_workers = 0;
+    progress->worker_limit = settings->workers;
+    progress->worker_peak = 0;
+    progress->current_title = NULL;
+    for (guint i = 0; i < files->len; ++i) {
+        NewsFile *file = g_ptr_array_index(files, i);
+        progress->total = (guint)MIN((guint64)G_MAXUINT, (guint64)progress->total + file->total);
+    }
     g_mutex_unlock(&progress->mutex);
+    if (files->len > 1) {
+        QueueDownload queue = {0};
+        queue.files = files;
+        queue.settings = settings;
+        queue.progress = progress;
+        queue.cancel = cancel;
+        g_mutex_init(&queue.mutex);
+        GThread *threads[64];
+        guint started = 0;
+        guint workers = MIN(settings->workers, files->len);
+        for (guint i = 0; i < workers; ++i) {
+            GError *thread_error = NULL;
+            GThread *thread = g_thread_try_new("yenc-file", queue_file_worker, &queue, &thread_error);
+            if (thread) threads[started++] = thread;
+            else if (thread_error) g_warning("Could not start a queued file worker: %s", thread_error->message);
+            g_clear_error(&thread_error);
+        }
+        if (!started) queue_file_worker(&queue);
+        for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
+
+        guint succeeded = queue.succeeded;
+        GError *first_error = queue.first_error;
+        g_mutex_clear(&queue.mutex);
+        if (succeeded == 0) {
+            if (!first_error) g_cancellable_set_error_if_cancelled(cancel, &first_error);
+            if (first_error) g_propagate_error(error, first_error);
+            else yenc_error(error, "All queued file downloads failed");
+            return NULL;
+        }
+        g_clear_error(&first_error);
+        if (succeeded == files->len)
+            return g_strdup_printf("%u/%u queued files downloaded to %s", succeeded, files->len,
+                                   settings->directory);
+        return g_strdup_printf("%u/%u queued files downloaded (%u failed) in %s",
+                               succeeded, files->len, files->len - succeeded, settings->directory);
+    }
     guint ok_count = 0;
     GError *first_error = NULL;
     char *last_saved = NULL;
@@ -324,16 +562,19 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
         if (g_cancellable_set_error_if_cancelled(cancel, &first_error)) break;
         NewsFile *f = g_ptr_array_index(files, i);
         gint64 started = g_get_monotonic_time();
+        g_mutex_lock(&progress->mutex);
         f->downloading = TRUE;
         f->progress = 0.0;
+        g_mutex_unlock(&progress->mutex);
         GError *file_error = NULL;
-        char *saved = download_file(f, settings, progress, cancel, &file_error);
+        char *saved = download_file(f, settings, progress, cancel, &file_error, FALSE, NULL);
+        g_mutex_lock(&progress->mutex);
         f->elapsed = (g_get_monotonic_time() - started) / 1000000.0;
         f->downloading = FALSE;
         g_free(f->status);
         if (saved) {
             f->progress = 1.0;
-            f->status = g_strdup("Complete — decoded sizes and CRCs verified");
+            f->status = g_strdup("Downloaded — complete; size and CRC32 verified");
             g_free(f->saved_path);
             f->saved_path = g_strdup(saved);
             f->queued = FALSE;
@@ -345,7 +586,6 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
             if (!first_error && file_error) first_error = file_error;
             else g_clear_error(&file_error);
         }
-        g_mutex_lock(&progress->mutex);
         progress->files_done = i + 1;
         g_mutex_unlock(&progress->mutex);
         if (g_cancellable_is_cancelled(cancel)) break;
