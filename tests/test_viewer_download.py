@@ -96,6 +96,9 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         server = self.server
         try:
+            if server.mode == 'stall_greeting':
+                time.sleep(3)
+                return
             self.wfile.write(b'200 test server\r\n')
             for raw in self.rfile:
                 command = raw.decode().strip()
@@ -124,13 +127,19 @@ class Handler(socketserver.StreamRequestHandler):
                     server.active += 1
                     server.peak = max(server.peak, server.active)
                 try:
-                    time.sleep(0.1 if server.mode == 'cancel' else 0.04)
+                    time.sleep(0.2 if server.mode == 'parallel_files' else 0.1 if server.mode == 'cancel' else 0.04)
                     if server.mode == 'missing' and part == 2:
                         self.wfile.write(b'430 missing\r\n')
                         continue
                     self.wfile.write(b'222 body\r\n')
-                    wire = (body(1, 1, 'normal', f'file-{part}.bin') if server.mode == 'many'
-                            else body(part, server.total, server.mode))
+                    if server.mode == 'many':
+                        wire = body(1, 1, 'normal', f'file-{part}.bin')
+                    elif server.mode == 'parallel_files':
+                        file_number = (part - 1) // server.total + 1
+                        file_part = (part - 1) % server.total + 1
+                        wire = body(file_part, server.total, 'normal', f'file-{file_number}.bin')
+                    else:
+                        wire = body(part, server.total, server.mode)
                     if server.mode == 'disconnect' and attempt == 1:
                         self.wfile.write(wire[:100])
                         return
@@ -169,6 +178,19 @@ def database_many(path, count):
             con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
                         (number, f'"file-{number}.bin" yEnc (1/1)', 'Poster', 'Today',
                          'test.group', f'<{number}@test>', ''))
+        con.commit()
+
+def database_many_multipart(path, file_count, parts_per_file, missing=None):
+    with closing(sqlite3.connect(path)) as con:
+        con.execute('CREATE TABLE articles (artnum INTEGER, subject TEXT, author TEXT, date TEXT, group_name TEXT, message_id TEXT, refs TEXT)')
+        for file_number in range(1, file_count + 1):
+            for part in range(1, parts_per_file + 1):
+                if missing == (file_number, part):
+                    continue
+                number = (file_number - 1) * parts_per_file + part
+                con.execute('INSERT INTO articles VALUES (?,?,?,?,?,?,?)',
+                            (number, f'"file-{file_number}.bin" yEnc ({part}/{parts_per_file})',
+                             'Poster', 'Today', 'test.group', f'<{number}@test>', ''))
         con.commit()
 
 def database_named(path, names):
@@ -281,6 +303,28 @@ class ViewerTests(unittest.TestCase):
                     thread.join()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((destination / 'sample data.bin').read_bytes(), partial_data(4, 2))
+    def test_queue_server_that_never_sends_greeting_times_out(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            db, destination = root / 'news.db', root / 'downloads'
+            database(db, 4)
+            with Server(4, 'stall_greeting') as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                started = time.monotonic()
+                try:
+                    result = subprocess.run(
+                        [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                         str(server.server_address[1]), '2', '4'],
+                        capture_output=True, text=True, timeout=10
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+                elapsed = time.monotonic() - started
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('timed out', result.stderr.lower())
+            self.assertLess(elapsed, 7)
     def test_line_limit(self): self.run_download('oversized_line')
 
     def test_catalog_over_1000_rows(self):
@@ -399,6 +443,66 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(len(list(destination.glob('file-*.bin'))), count)
             self.assertTrue(all((destination / f'file-{i}.bin').read_bytes() == DATA
                                 for i in range(1, count + 1)))
+
+    def test_queue_uses_60_workers_across_multipart_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            db, destination, file_count, parts_per_file = root / 'many.db', root / 'out', 10, 10
+            database_many_multipart(db, file_count, parts_per_file)
+            destination.mkdir()
+            with Server(parts_per_file, 'parallel_files') as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = subprocess.run(
+                        [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                         str(server.server_address[1]), '2', '60'],
+                        capture_output=True, text=True, timeout=30
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'QUEUE_OK {file_count}/{file_count}', result.stdout)
+            self.assertIn(f'QUEUE_STATS {file_count} {file_count} {file_count} '
+                          f'{file_count * len(DATA)} 60', result.stdout)
+            self.assertGreaterEqual(server.peak, 50)
+            self.assertEqual(len(list(destination.glob('file-*.bin'))), file_count)
+            self.assertTrue(all((destination / f'file-{i}.bin').read_bytes() == DATA
+                                for i in range(1, file_count + 1)))
+
+    def test_small_medium_and_large_queues_process_partial_files(self):
+        for file_count, workers in ((2, 8), (10, 12), (120, 60)):
+            with self.subTest(files=file_count), tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                db, destination = root / 'many.db', root / 'out'
+                database_many_multipart(db, file_count, 4, missing=(1, 2))
+                destination.mkdir()
+                with Server(4, 'parallel_files') as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    try:
+                        result = subprocess.run(
+                            [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                             str(server.server_address[1]), '2', str(workers)],
+                            capture_output=True, text=True, timeout=35
+                        )
+                    finally:
+                        server.shutdown()
+                        thread.join()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'QUEUE_OK {file_count}/{file_count}', result.stdout)
+                self.assertIn('(1 partial)', result.stdout)
+                self.assertGreater(server.peak, 1)
+                stats = next(line for line in result.stdout.splitlines() if line.startswith('QUEUE_STATS '))
+                stats = stats.split()
+                self.assertEqual(int(stats[1]), file_count - 1)
+                self.assertEqual(int(stats[2]), file_count)
+                self.assertEqual(int(stats[3]), file_count)
+                self.assertEqual(int(stats[4]), (file_count - 1) * len(DATA) + len(DATA) * 3 // 4)
+                self.assertEqual((destination / 'file-1.bin').read_bytes(), partial_data(4, 2))
+                self.assertTrue(all((destination / f'file-{i}.bin').read_bytes() == DATA
+                                    for i in range(2, file_count + 1)))
 
     def test_queue_reuses_authenticated_worker_connections(self):
         with tempfile.TemporaryDirectory() as temporary:

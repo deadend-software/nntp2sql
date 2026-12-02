@@ -23,6 +23,10 @@ struct _ViewerManagerRow {
     GObject parent_instance;
     NewsFile *file; /* borrowed from App.catalog */
     GtkWidget *subject, *article, *poster, *date, *size, *state, *progress;
+    guint64 rate_sample_bytes;
+    gint64 rate_sample_time;
+    double displayed_rate;
+    gboolean rate_sampled;
 };
 G_DEFINE_TYPE(ViewerManagerRow, viewer_manager_row, G_TYPE_OBJECT)
 static void viewer_manager_row_init(ViewerManagerRow *self) { (void)self; }
@@ -39,7 +43,12 @@ typedef struct {
     gint64 started;
     gboolean view_image, save_copy; /* open an image; save a copy */
     char *temp_dir, *save_dir;
+    GArray *rate_samples;
 } DownloadRequest;
+typedef struct {
+    gint64 time;
+    guint64 bytes;
+} DownloadRateSample;
 
 struct App {
     GtkWindow *window, *settings_window;
@@ -56,8 +65,23 @@ struct App {
     GtkStringList *db_list, *group_list;
     GListStore *store;
     GtkMultiSelection *selection;
-    GtkWidget *list_widget;
+    GtkWidget *list_widget, *sort;
+    guint sort_mode;
     NewsCatalog *catalog, *pending_download_catalog;
+    guint queued_count;
+    GMutex queue_mutex;
+    GHashTable *queue_count_files;
+    GHashTable *visible_rows;
+    GHashTable *manager_visible_rows;
+    GtkBitset *queue_mark_selection;
+    guint64 queue_mark_index, queue_mark_total, queue_mark_affected;
+    guint queue_mark_source;
+    gboolean queue_mark_all, queue_mark_queued, queue_marking;
+    GCancellable *manager_build_cancel;
+    GPtrArray *manager_build_files;
+    GPtrArray *manager_build_catalogs;
+    guint manager_build_index, manager_build_generation, manager_append_source, manager_build_tasks;
+    gboolean manager_building;
     LoadRequest *loading;
     GHashTable *stream_file_positions;
     GCancellable *cancel;
@@ -77,6 +101,12 @@ struct App {
     char *post_from; /* "Name <addr>" used when replying */
 };
 
+typedef struct {
+    App *app;
+    GPtrArray *catalogs;
+    guint sort_mode, generation;
+} ManagerBuildRequest;
+
 static const char *backend_type_name(guint idx) {
     static const char *types[] = {"sqlite", "mysql", "postgres"};
     return types[idx <= 2 ? idx : 0];
@@ -90,52 +120,56 @@ static const char *entry_text(GtkWidget *entry) {
 }
 static void set_busy(App *app, gboolean busy) {
     app->busy = busy;
-    gtk_widget_set_sensitive(app->load, !busy);
+    gtk_widget_set_sensitive(app->load, !busy && !app->manager_building && !app->queue_marking);
     if (app->detect_dbs) gtk_widget_set_sensitive(app->detect_dbs, !busy);
     if (app->stop_load) gtk_widget_set_sensitive(app->stop_load, busy);
-    gtk_widget_set_sensitive(app->download, !busy && !app->download_busy);
-    if (app->view_image) gtk_widget_set_sensitive(app->view_image, !busy && !app->download_busy);
-    gtk_widget_set_sensitive(app->download_to, !busy && !app->download_busy);
-    gtk_widget_set_sensitive(app->read, !busy && !app->reading);
-    gtk_widget_set_sensitive(app->queue_selected, !busy && !app->download_busy);
-    gtk_widget_set_sensitive(app->check_all, !busy && !app->download_busy);
-    gtk_widget_set_sensitive(app->clear_queue, !busy);
-    if (app->group_dropdown) gtk_widget_set_sensitive(app->group_dropdown, !busy);
+    gtk_widget_set_sensitive(app->download, !busy && !app->download_busy && !app->manager_build_tasks && !app->queue_marking);
+    if (app->view_image) gtk_widget_set_sensitive(app->view_image, !busy && !app->download_busy && !app->manager_build_tasks && !app->queue_marking);
+    gtk_widget_set_sensitive(app->download_to, !busy && !app->download_busy && !app->manager_build_tasks && !app->queue_marking);
+    gtk_widget_set_sensitive(app->read, !busy && !app->reading && !app->manager_build_tasks && !app->queue_marking);
+    gtk_widget_set_sensitive(app->queue_selected, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    gtk_widget_set_sensitive(app->check_all, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    gtk_widget_set_sensitive(app->clear_queue, !busy && !app->manager_building && !app->queue_marking);
+    if (app->group_dropdown) gtk_widget_set_sensitive(app->group_dropdown, !busy && !app->manager_building && !app->queue_marking);
+    if (app->sort) gtk_widget_set_sensitive(app->sort, !busy && !app->download_busy && !app->queue_marking);
     if (app->manager_clear) gtk_widget_set_sensitive(app->manager_clear, !busy);
-    if (app->manager_list) gtk_widget_set_sensitive(app->manager_list, !busy && !app->download_busy);
-    if (app->manager_sort) gtk_widget_set_sensitive(app->manager_sort, !busy && !app->download_busy);
-    if (app->manager_download) gtk_widget_set_sensitive(app->manager_download, !busy && !app->download_busy);
-    if (app->manager_download_one) gtk_widget_set_sensitive(app->manager_download_one, !busy && !app->download_busy);
-    if (app->manager_remove) gtk_widget_set_sensitive(app->manager_remove, !busy && !app->download_busy);
-    if (app->manager_delete) gtk_widget_set_sensitive(app->manager_delete, !busy && !app->download_busy);
+    if (app->manager_list) gtk_widget_set_sensitive(app->manager_list, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_sort) gtk_widget_set_sensitive(app->manager_sort, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_download) gtk_widget_set_sensitive(app->manager_download, !busy && !app->download_busy && !app->manager_build_tasks && !app->queue_marking);
+    if (app->manager_download_one) gtk_widget_set_sensitive(app->manager_download_one, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_remove) gtk_widget_set_sensitive(app->manager_remove, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_delete) gtk_widget_set_sensitive(app->manager_delete, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_clear) gtk_widget_set_sensitive(app->manager_clear, !busy && !app->manager_building && !app->queue_marking);
+    if (app->list_widget) gtk_widget_set_sensitive(app->list_widget, !busy && !app->download_busy && !app->manager_building && !app->queue_marking);
 }
 static void set_download_busy(App *app, gboolean busy) {
     app->download_busy = busy;
-    gtk_widget_set_sensitive(app->download, !busy && !app->busy);
-    if (app->view_image) gtk_widget_set_sensitive(app->view_image, !busy && !app->busy);
-    gtk_widget_set_sensitive(app->download_to, !busy && !app->busy);
-    gtk_widget_set_sensitive(app->queue_selected, !busy && !app->busy);
-    gtk_widget_set_sensitive(app->check_all, !busy && !app->busy);
-    gtk_widget_set_sensitive(app->clear_queue, !app->busy);
-    if (app->list_widget) gtk_widget_set_sensitive(app->list_widget, !busy && !app->busy);
-    if (app->search) gtk_widget_set_sensitive(app->search, !busy && !app->busy);
-    if (app->mode) gtk_widget_set_sensitive(app->mode, !busy && !app->busy);
-    if (app->group_dropdown) gtk_widget_set_sensitive(app->group_dropdown, !app->busy);
-    if (app->hide_text) gtk_widget_set_sensitive(app->hide_text, !busy && !app->busy);
-    if (app->hide_incomplete) gtk_widget_set_sensitive(app->hide_incomplete, !busy && !app->busy);
-    if (app->hide_spam) gtk_widget_set_sensitive(app->hide_spam, !busy && !app->busy);
-    if (app->manager_list) gtk_widget_set_sensitive(app->manager_list, !busy && !app->busy);
-    if (app->manager_sort) gtk_widget_set_sensitive(app->manager_sort, !busy && !app->busy);
-    if (app->manager_download) gtk_widget_set_sensitive(app->manager_download, !busy && !app->busy);
-    if (app->manager_download_one) gtk_widget_set_sensitive(app->manager_download_one, !busy && !app->busy);
+    gtk_widget_set_sensitive(app->download, !busy && !app->busy && !app->manager_build_tasks && !app->queue_marking);
+    if (app->view_image) gtk_widget_set_sensitive(app->view_image, !busy && !app->busy && !app->manager_build_tasks && !app->queue_marking);
+    gtk_widget_set_sensitive(app->download_to, !busy && !app->busy && !app->manager_build_tasks && !app->queue_marking);
+    gtk_widget_set_sensitive(app->queue_selected, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    gtk_widget_set_sensitive(app->check_all, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    gtk_widget_set_sensitive(app->clear_queue, !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->list_widget) gtk_widget_set_sensitive(app->list_widget, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->search) gtk_widget_set_sensitive(app->search, !busy && !app->busy && !app->queue_marking);
+    if (app->mode) gtk_widget_set_sensitive(app->mode, !busy && !app->busy && !app->queue_marking);
+    if (app->sort) gtk_widget_set_sensitive(app->sort, !busy && !app->busy && !app->queue_marking);
+    if (app->group_dropdown) gtk_widget_set_sensitive(app->group_dropdown, !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->hide_text) gtk_widget_set_sensitive(app->hide_text, !busy && !app->busy && !app->queue_marking);
+    if (app->hide_incomplete) gtk_widget_set_sensitive(app->hide_incomplete, !busy && !app->busy && !app->queue_marking);
+    if (app->hide_spam) gtk_widget_set_sensitive(app->hide_spam, !busy && !app->busy && !app->queue_marking);
+    if (app->manager_list) gtk_widget_set_sensitive(app->manager_list, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_sort) gtk_widget_set_sensitive(app->manager_sort, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_download) gtk_widget_set_sensitive(app->manager_download, !busy && !app->busy && !app->manager_build_tasks && !app->queue_marking);
+    if (app->manager_download_one) gtk_widget_set_sensitive(app->manager_download_one, !busy && !app->busy && !app->manager_building && !app->queue_marking);
     if (app->manager_cancel) gtk_widget_set_sensitive(app->manager_cancel, busy);
-    if (app->manager_remove) gtk_widget_set_sensitive(app->manager_remove, !busy && !app->busy);
-    if (app->manager_delete) gtk_widget_set_sensitive(app->manager_delete, !busy && !app->busy);
-    if (app->manager_clear) gtk_widget_set_sensitive(app->manager_clear, !app->busy);
+    if (app->manager_remove) gtk_widget_set_sensitive(app->manager_remove, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_delete) gtk_widget_set_sensitive(app->manager_delete, !busy && !app->busy && !app->manager_building && !app->queue_marking);
+    if (app->manager_clear) gtk_widget_set_sensitive(app->manager_clear, !app->busy && !app->manager_building && !app->queue_marking);
 }
 static void set_reading(App *app, gboolean reading) {
     app->reading = reading;
-    gtk_widget_set_sensitive(app->read, !reading && !app->busy);
+    gtk_widget_set_sensitive(app->read, !reading && !app->busy && !app->manager_build_tasks && !app->queue_marking);
 }
 /* View modes: 0 = yEnc files, 1 = all articles, 2 = text articles only (no yEnc marker in the subject). */
 static guint view_mode(App *app) { return gtk_drop_down_get_selected(GTK_DROP_DOWN(app->mode)); }
@@ -158,6 +192,8 @@ static void start_read_window(App *app);
 static void manager_refresh(App *app, const char *message, double fraction);
 static void manager_rebuild(App *app);
 static void manager_update_rows(App *app);
+static void refresh_visible_rows(App *app);
+static void queue_mark_start(App *app, GtkBitset *selection, gboolean all, gboolean queued);
 static void clear_all_queued(App *app);
 static ViewerManagerRow *manager_selected_row(App *app);
 static void show_download_errors(App *app, DownloadRequest *request, const GError *error);
@@ -168,34 +204,24 @@ static void start_load(GtkButton *button, gpointer data);
 static void start_load_request(App *app, const char *group, gboolean groups_only);
 static void stop_load_clicked(GtkButton *button, gpointer data);
 
-static void count_catalog_queue(NewsCatalog *catalog, GHashTable *seen, guint *count) {
-    if (!catalog) return;
-    for (guint i = 0; i < catalog->files->len; ++i) {
-        NewsFile *file = g_ptr_array_index(catalog->files, i);
-        if (file->queued && !g_hash_table_contains(seen, file)) {
-            g_hash_table_add(seen, file);
-            (*count)++;
-        }
-    }
-}
 static guint count_queued_files(App *app) {
-    if (app->active) g_mutex_lock(&app->active->progress.mutex);
-    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
-    guint count = 0;
-    count_catalog_queue(app->catalog, seen, &count);
-    count_catalog_queue(app->pending_download_catalog, seen, &count);
-    if (app->active) {
-        for (guint i = 0; i < app->active->files->len; ++i) {
-            NewsFile *file = g_ptr_array_index(app->active->files, i);
-            if (file->queued && !g_hash_table_contains(seen, file)) {
-                g_hash_table_add(seen, file);
-                count++;
-            }
+    g_mutex_lock(&app->queue_mutex);
+    guint count = app->queued_count;
+    g_mutex_unlock(&app->queue_mutex);
+    return count;
+}
+static void sync_queued_files(App *app) {
+    g_mutex_lock(&app->queue_mutex);
+    g_hash_table_remove_all(app->queue_count_files);
+    app->queued_count = 0;
+    if (app->catalog) {
+        for (guint i = 0; i < app->catalog->files->len; ++i) {
+            NewsFile *file = g_ptr_array_index(app->catalog->files, i);
+            g_hash_table_add(app->queue_count_files, file);
+            if (file->queued) app->queued_count++;
         }
     }
-    g_hash_table_unref(seen);
-    if (app->active) g_mutex_unlock(&app->active->progress.mutex);
-    return count;
+    g_mutex_unlock(&app->queue_mutex);
 }
 static NewsArticle *file_first_article(NewsFile *file) {
     if (!file || !file->parts) return NULL;
@@ -216,7 +242,41 @@ static char *format_download_rate(double bytes_per_second) {
         return g_strdup_printf("%.2f MiB/s", bytes_per_second / 1048576.0);
     if (bytes_per_second >= 1024.0)
         return g_strdup_printf("%.1f KiB/s", bytes_per_second / 1024.0);
-    return g_strdup_printf("%.0f B/s", MAX(bytes_per_second, 0.0));
+    return g_strdup_printf("%.1f B/s", MAX(bytes_per_second, 0.0));
+}
+static double update_queue_download_rate(DownloadRequest *request, guint64 bytes,
+                                         gint64 first_byte_time, gint64 now) {
+    if (!request->rate_samples)
+        request->rate_samples = g_array_new(FALSE, FALSE, sizeof(DownloadRateSample));
+    if (!bytes) {
+        g_array_set_size(request->rate_samples, 0);
+        return 0.0;
+    }
+
+    if (!request->rate_samples->len && first_byte_time > 0 && first_byte_time < now) {
+        DownloadRateSample first_sample = {first_byte_time, 0};
+        g_array_append_val(request->rate_samples, first_sample);
+    }
+    if (request->rate_samples->len) {
+        DownloadRateSample last = g_array_index(request->rate_samples, DownloadRateSample,
+                                                request->rate_samples->len - 1);
+        if (bytes < last.bytes) g_array_set_size(request->rate_samples, 0);
+    }
+    if (!request->rate_samples->len || now - g_array_index(request->rate_samples, DownloadRateSample,
+                                                           request->rate_samples->len - 1).time >= 200000) {
+        DownloadRateSample sample = {now, bytes};
+        g_array_append_val(request->rate_samples, sample);
+    }
+
+    gint64 cutoff = now - 2 * G_USEC_PER_SEC;
+    while (request->rate_samples->len > 2 &&
+           g_array_index(request->rate_samples, DownloadRateSample, 1).time < cutoff)
+        g_array_remove_index(request->rate_samples, 0);
+    DownloadRateSample oldest = g_array_index(request->rate_samples, DownloadRateSample, 0);
+    gint64 elapsed = now - oldest.time;
+    return elapsed > 0 && bytes >= oldest.bytes
+        ? (double)(bytes - oldest.bytes) * 1000000.0 / (double)elapsed
+        : 0.0;
 }
 
 static void save_preferences(App *app) {
@@ -352,12 +412,24 @@ static gboolean apply_nntp2sql_config(App *app) {
     g_hash_table_destroy(kv);
     return TRUE;
 }
-static void set_row_queued(ViewerRow *row, gboolean queued) {
+static void set_file_queued(App *app, NewsFile *file, gboolean queued) {
+    if (!file) return;
+    g_mutex_lock(&app->queue_mutex);
+    if (file->queued != queued) {
+        file->queued = queued;
+        if (g_hash_table_contains(app->queue_count_files, file)) {
+            if (queued) app->queued_count++;
+            else if (app->queued_count) app->queued_count--;
+        }
+    }
+    g_mutex_unlock(&app->queue_mutex);
+}
+static void set_row_queued(App *app, ViewerRow *row, gboolean queued) {
     if (!row) return;
-    if (row->file) row->file->queued = queued;
+    if (row->file) set_file_queued(app, row->file, queued);
     if (row->article) {
         row->article->queued = queued;
-        if (row->article->file) row->article->file->queued = queued;
+        if (row->article->file) set_file_queued(app, row->article->file, queued);
     }
 }
 static gboolean get_row_queued(ViewerRow *row) {
@@ -365,6 +437,70 @@ static gboolean get_row_queued(ViewerRow *row) {
     if (row->file) return row->file->queued;
     if (row->article) return row->article->file ? row->article->file->queued : row->article->queued;
     return FALSE;
+}
+static gboolean queue_mark_step(gpointer data) {
+    App *app = data;
+    const guint64 batch_size = 2048;
+    guint64 end = MIN(app->queue_mark_index + batch_size, app->queue_mark_total);
+    for (; app->queue_mark_index < end; ++app->queue_mark_index) {
+        guint position = app->queue_mark_all
+            ? (guint)app->queue_mark_index
+            : (guint)gtk_bitset_get_nth(app->queue_mark_selection, app->queue_mark_index);
+        ViewerRow *row = g_list_model_get_item(G_LIST_MODEL(app->store), position);
+        if (row) {
+            set_row_queued(app, row, app->queue_mark_queued);
+            g_object_unref(row);
+            app->queue_mark_affected++;
+        }
+    }
+    if (app->queue_mark_index < app->queue_mark_total) {
+        char *message = g_strdup_printf("Updating queue: %" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT,
+                                        app->queue_mark_index, app->queue_mark_total);
+        status(app, message);
+        manager_refresh(app, message, (double)app->queue_mark_index / app->queue_mark_total);
+        g_free(message);
+        return G_SOURCE_CONTINUE;
+    }
+
+    app->queue_mark_source = 0;
+    g_clear_pointer(&app->queue_mark_selection, gtk_bitset_unref);
+    app->queue_marking = FALSE;
+    set_busy(app, app->busy);
+    set_download_busy(app, app->download_busy);
+    refresh_visible_rows(app);
+    manager_rebuild(app);
+    char *message = g_strdup_printf("%s %" G_GUINT64_FORMAT " item(s) • %u yEnc file(s) in queue.",
+                                    app->queue_mark_queued ? "Queued" : "Unchecked",
+                                    app->queue_mark_affected, count_queued_files(app));
+    status(app, message);
+    manager_refresh(app, "Queue updated", 0.0);
+    g_free(message);
+    return G_SOURCE_REMOVE;
+}
+static void queue_mark_start(App *app, GtkBitset *selection, gboolean all, gboolean queued) {
+    if (app->queue_mark_source) {
+        g_clear_pointer(&selection, gtk_bitset_unref);
+        return;
+    }
+    app->queue_mark_selection = selection;
+    app->queue_mark_all = all;
+    app->queue_mark_queued = queued;
+    app->queue_mark_index = 0;
+    app->queue_mark_total = all ? g_list_model_get_n_items(G_LIST_MODEL(app->store))
+                                : selection ? gtk_bitset_get_size(selection) : 0;
+    app->queue_mark_affected = 0;
+    if (!app->queue_mark_total) {
+        g_clear_pointer(&app->queue_mark_selection, gtk_bitset_unref);
+        return;
+    }
+    app->queue_marking = TRUE;
+    set_busy(app, app->busy);
+    set_download_busy(app, app->download_busy);
+    char *message = g_strdup_printf("Updating queue: 0/%" G_GUINT64_FORMAT, app->queue_mark_total);
+    status(app, message);
+    manager_refresh(app, message, 0.0);
+    g_free(message);
+    app->queue_mark_source = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, queue_mark_step, app, NULL);
 }
 static void row_check_toggled(GtkCheckButton *check, gpointer data) {
     App *app = data;
@@ -374,26 +510,13 @@ static void row_check_toggled(GtkCheckButton *check, gpointer data) {
     ViewerRow *row = VIEWER_ROW(gtk_list_item_get_item(item));
     if (!row) return;
     gboolean active = gtk_check_button_get_active(check);
-    set_row_queued(row, active);
+    set_row_queued(app, row, active);
     guint pos = gtk_list_item_get_position(item);
     if (pos != GTK_INVALID_LIST_POSITION &&
         gtk_selection_model_is_selected(GTK_SELECTION_MODEL(app->selection), pos)) {
         GtkBitset *selected = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(app->selection));
         if (gtk_bitset_get_size(selected) > 1) {
-            GtkBitsetIter iter;
-            guint idx = 0;
-            if (gtk_bitset_iter_init_first(&iter, selected, &idx)) {
-                do {
-                    ViewerRow *sel_row = g_list_model_get_item(G_LIST_MODEL(app->store), idx);
-                    if (sel_row) {
-                        set_row_queued(sel_row, active);
-                        g_object_unref(sel_row);
-                    }
-                } while (gtk_bitset_iter_next(&iter, &idx));
-            }
-            gtk_bitset_unref(selected);
-            refresh_rows(app);
-            manager_rebuild(app);
+            queue_mark_start(app, selected, FALSE, active);
             return;
         }
         gtk_bitset_unref(selected);
@@ -434,9 +557,7 @@ static void row_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpoi
     g_object_set_data(G_OBJECT(item), "title", title);
     g_object_set_data(G_OBJECT(item), "subtitle", subtitle);
 }
-static void row_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
-    (void)factory;
-    App *app = data;
+static void row_update(App *app, GtkListItem *item) {
     ViewerRow *row = VIEWER_ROW(gtk_list_item_get_item(item));
     NewsFile *file = row->file;
     NewsArticle *article = row->article;
@@ -484,6 +605,25 @@ static void row_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpoin
     gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(item), "title")), file ? file->title : article->subject);
     gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(item), "subtitle")), subtitle);
     g_free(subtitle);
+}
+static void row_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
+    (void)factory;
+    App *app = data;
+    if (app->visible_rows) g_hash_table_add(app->visible_rows, item);
+    row_update(app, item);
+}
+static void row_unbind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
+    (void)factory;
+    App *app = data;
+    if (app->visible_rows) g_hash_table_remove(app->visible_rows, item);
+}
+static void refresh_visible_rows(App *app) {
+    if (!app->visible_rows) return;
+    GHashTableIter iter;
+    gpointer item;
+    g_hash_table_iter_init(&iter, app->visible_rows);
+    while (g_hash_table_iter_next(&iter, &item, NULL))
+        row_update(app, GTK_LIST_ITEM(item));
 }
 static void row_activated(GtkListView *list, guint position, gpointer data) {
     (void)list;
@@ -642,6 +782,147 @@ static GArray *thread_order(GPtrArray *articles) {
     return out;
 }
 
+static gint sort_text(const char *a, const char *b) {
+    gint cmp = g_ascii_strcasecmp(a ? a : "", b ? b : "");
+    return (cmp > 0) - (cmp < 0);
+}
+enum {
+    SORT_DEFAULT,
+    SORT_SUBJECT_ASC, SORT_SUBJECT_DESC,
+    SORT_FROM_ASC, SORT_FROM_DESC,
+    SORT_DATE_NEWEST, SORT_DATE_OLDEST,
+    SORT_ARTICLE_NEWEST, SORT_ARTICLE_OLDEST,
+    SORT_SIZE_LARGEST, SORT_SIZE_SMALLEST,
+    SORT_GROUP_ASC, SORT_GROUP_DESC,
+    SORT_MESSAGE_ID_ASC, SORT_MESSAGE_ID_DESC,
+    SORT_REFERENCES_ASC, SORT_REFERENCES_DESC
+};
+static GDateTime *sort_parse_date(const char *text) {
+    if (!text || !*text) return NULL;
+    GDateTime *date = g_date_time_new_from_iso8601(text, NULL);
+    if (date) return date;
+
+    const char *start = strchr(text, ',');
+    start = start ? start + 1 : text;
+    while (g_ascii_isspace(*start)) ++start;
+    int day, year, hour, minute, second;
+    char month_name[4] = {0}, zone[16] = {0};
+    if (sscanf(start, "%d %3s %d %d:%d:%d %15s",
+               &day, month_name, &year, &hour, &minute, &second, zone) != 7) return NULL;
+    static const char *months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int month = 0;
+    for (int i = 0; i < 12; ++i)
+        if (g_ascii_strcasecmp(month_name, months[i]) == 0) { month = i + 1; break; }
+    if (!month) return NULL;
+
+    int offset = 0;
+    if (strlen(zone) == 5 && (zone[0] == '+' || zone[0] == '-') &&
+        g_ascii_isdigit(zone[1]) && g_ascii_isdigit(zone[2]) &&
+        g_ascii_isdigit(zone[3]) && g_ascii_isdigit(zone[4])) {
+        int hours = (zone[1] - '0') * 10 + zone[2] - '0';
+        int minutes = (zone[3] - '0') * 10 + zone[4] - '0';
+        if (hours > 23 || minutes > 59) return NULL;
+        offset = (hours * 60 + minutes) * 60 * (zone[0] == '+' ? 1 : -1);
+    } else {
+        static const struct { const char *name; int offset; } zones[] = {
+            {"UT", 0}, {"UTC", 0}, {"GMT", 0}, {"EST", -18000}, {"EDT", -14400},
+            {"CST", -21600}, {"CDT", -18000}, {"MST", -25200}, {"MDT", -21600},
+            {"PST", -28800}, {"PDT", -25200}, {NULL, 0}
+        };
+        gboolean found = FALSE;
+        for (guint i = 0; zones[i].name; ++i) {
+            if (g_ascii_strcasecmp(zone, zones[i].name) == 0) {
+                offset = zones[i].offset;
+                found = TRUE;
+                break;
+            }
+        }
+        if (!found) return NULL;
+    }
+
+    GDateTime *utc = g_date_time_new_utc(year, month, day, hour, minute, second);
+    if (!utc) return NULL;
+    date = g_date_time_add_seconds(utc, -(gdouble)offset);
+    g_date_time_unref(utc);
+    return date;
+}
+static gint row_compare(gconstpointer left, gconstpointer right, gpointer data) {
+    const ViewerRow *a = *(ViewerRow * const *)left;
+    const ViewerRow *b = *(ViewerRow * const *)right;
+    guint mode = GPOINTER_TO_UINT(data);
+    NewsArticle *aa = a->article ? a->article : file_first_article(a->file);
+    NewsArticle *ba = b->article ? b->article : file_first_article(b->file);
+    gint cmp = 0;
+    switch (mode) {
+    case SORT_SUBJECT_ASC: case SORT_SUBJECT_DESC:
+        cmp = sort_text(a->file ? a->file->title : a->article->subject,
+                        b->file ? b->file->title : b->article->subject);
+        if (mode == SORT_SUBJECT_DESC) cmp = -cmp;
+        break;
+    case SORT_FROM_ASC: case SORT_FROM_DESC:
+        cmp = sort_text(a->file ? a->file->author : a->article->author,
+                        b->file ? b->file->author : b->article->author);
+        if (mode == SORT_FROM_DESC) cmp = -cmp;
+        break;
+    case SORT_DATE_NEWEST: case SORT_DATE_OLDEST: {
+        const char *ad = aa && aa->date ? aa->date : "";
+        const char *bd = ba && ba->date ? ba->date : "";
+        GDateTime *at = sort_parse_date(ad);
+        GDateTime *bt = sort_parse_date(bd);
+        if (at && bt) {
+            gint date_cmp = g_date_time_compare(at, bt);
+            cmp = (date_cmp > 0) - (date_cmp < 0);
+        } else if (at || bt) {
+            cmp = at ? -1 : 1;
+        } else {
+            cmp = sort_text(ad, bd);
+        }
+        if (at) g_date_time_unref(at);
+        if (bt) g_date_time_unref(bt);
+        if (mode == SORT_DATE_NEWEST) cmp = -cmp;
+        break;
+    }
+    case SORT_ARTICLE_NEWEST: case SORT_ARTICLE_OLDEST: {
+        gint64 an = aa ? aa->number : 0, bn = ba ? ba->number : 0;
+        cmp = (an > bn) - (an < bn);
+        if (mode == SORT_ARTICLE_NEWEST) cmp = -cmp;
+        break;
+    }
+    case SORT_SIZE_LARGEST: case SORT_SIZE_SMALLEST: {
+        guint64 as = a->file ? a->file->size : a->article && a->article->file ? a->article->file->size : 0;
+        guint64 bs = b->file ? b->file->size : b->article && b->article->file ? b->article->file->size : 0;
+        cmp = (as > bs) - (as < bs);
+        if (mode == SORT_SIZE_LARGEST) cmp = -cmp;
+        break;
+    }
+    case SORT_GROUP_ASC: case SORT_GROUP_DESC:
+        cmp = sort_text(a->file ? a->file->group : a->article->group,
+                        b->file ? b->file->group : b->article->group);
+        if (mode == SORT_GROUP_DESC) cmp = -cmp;
+        break;
+    case SORT_MESSAGE_ID_ASC: case SORT_MESSAGE_ID_DESC:
+        cmp = sort_text(aa ? aa->message : NULL, ba ? ba->message : NULL);
+        if (mode == SORT_MESSAGE_ID_DESC) cmp = -cmp;
+        break;
+    case SORT_REFERENCES_ASC: case SORT_REFERENCES_DESC:
+        cmp = sort_text(aa ? aa->refs : NULL, ba ? ba->refs : NULL);
+        if (mode == SORT_REFERENCES_DESC) cmp = -cmp;
+        break;
+    default:
+        break;
+    }
+    if (!cmp && mode != SORT_DEFAULT) {
+        cmp = sort_text(a->file ? a->file->title : a->article->subject,
+                        b->file ? b->file->title : b->article->subject);
+        if (!cmp) {
+            gint64 an = aa ? aa->number : 0, bn = ba ? ba->number : 0;
+            cmp = (an > bn) - (an < bn);
+        }
+    }
+    return cmp;
+}
+
 static void refresh_rows(App *app) {
     if (app->stream_file_positions) g_hash_table_remove_all(app->stream_file_positions);
     if (!app->catalog) {
@@ -674,8 +955,6 @@ static void refresh_rows(App *app) {
         ViewerRow *row = g_object_new(VIEWER_TYPE_ROW, NULL);
         row->file = file;
         row->article = article;
-        if (files && app->stream_file_positions)
-            g_hash_table_insert(app->stream_file_positions, file, GUINT_TO_POINTER(rows->len + 1));
         g_ptr_array_add(rows, row);
     }
     if (text_only) { /* threaded: each reply directly under the post it answers */
@@ -687,6 +966,14 @@ static void refresh_rows(App *app) {
             g_ptr_array_add(rows, row);
         }
         g_array_unref(ordered); g_ptr_array_unref(matched_text);
+    }
+    if (app->sort_mode != 0)
+        g_ptr_array_sort_with_data(rows, row_compare, GUINT_TO_POINTER(app->sort_mode));
+    if (files && app->stream_file_positions) {
+        for (guint i = 0; i < rows->len; ++i) {
+            ViewerRow *row = g_ptr_array_index(rows, i);
+            g_hash_table_insert(app->stream_file_positions, row->file, GUINT_TO_POINTER(i + 1));
+        }
     }
     /* Single bulk splice avoids O(N) per-item signals when displaying 2M+ records. */
     guint old_len = g_list_model_get_n_items(G_LIST_MODEL(app->store));
@@ -712,6 +999,12 @@ static void mode_changed(GObject *object, GParamSpec *parameter, gpointer data) 
     gtk_widget_set_sensitive(app->hide_text, view_mode(app) != 2); /* meaningless in the text-only view */
     refresh_rows(app);
 }
+static void sort_changed(GObject *object, GParamSpec *parameter, gpointer data) {
+    (void)object; (void)parameter;
+    App *app = data;
+    app->sort_mode = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->sort));
+    refresh_rows(app);
+}
 static void hide_incomplete_toggled(GtkCheckButton *button, gpointer data) {
     (void)button;
     App *app = data;
@@ -730,40 +1023,13 @@ static void group_changed(GObject *object, GParamSpec *parameter, gpointer data)
     App *app = data;
     if (!app->catalog) return;
     GtkBitset *selected = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(app->selection));
-    GtkBitsetIter iter;
-    guint idx = 0, affected = 0;
-    if (gtk_bitset_iter_init_first(&iter, selected, &idx)) {
-        do {
-            ViewerRow *row = g_list_model_get_item(G_LIST_MODEL(app->store), idx);
-            if (row) {
-                set_row_queued(row, TRUE);
-                affected++;
-                g_object_unref(row);
-            }
-        } while (gtk_bitset_iter_next(&iter, &idx));
-    }
-    gtk_bitset_unref(selected);
-    refresh_rows(app);
-    manager_rebuild(app);
-    char *msg = g_strdup_printf("Queued %u selected item(s) • %u total yEnc files in queue.", affected, count_queued_files(app));
-    status(app, msg); g_free(msg);
+    queue_mark_start(app, selected, FALSE, TRUE);
 }
 static void check_all_clicked(GtkButton *button, gpointer data) {
     (void)button;
     App *app = data;
     if (!app->catalog) return;
-    guint n = g_list_model_get_n_items(G_LIST_MODEL(app->store));
-    for (guint i = 0; i < n; ++i) {
-        ViewerRow *row = g_list_model_get_item(G_LIST_MODEL(app->store), i);
-        if (row) {
-            set_row_queued(row, TRUE);
-            g_object_unref(row);
-        }
-    }
-    refresh_rows(app);
-    manager_rebuild(app);
-    char *msg = g_strdup_printf("Checked all %u shown item(s) • %u total yEnc files in queue.", n, count_queued_files(app));
-    status(app, msg); g_free(msg);
+    queue_mark_start(app, NULL, TRUE, TRUE);
 }
 static void clear_queue_clicked(GtkButton *button, gpointer data) {
     (void)button;
@@ -1134,7 +1400,7 @@ static void finish_pending_download_catalog(App *app) {
             NewsFile *downloaded = g_ptr_array_index(source->files, i);
             NewsFile *current = g_tree_lookup(app->catalog->index, downloaded->key);
             if (!current) continue;
-            current->queued = downloaded->queued;
+            set_file_queued(app, current, downloaded->queued);
             current->size = downloaded->size;
             current->progress = downloaded->progress;
             current->downloading = FALSE;
@@ -1242,11 +1508,13 @@ static void load_finished(GObject *source, GAsyncResult *result, gpointer data) 
         g_clear_error(&error);
     }
     finish_pending_download_catalog(app);
+    sync_queued_files(app);
     manager_rebuild(app);
-    if (app->closing && !app->download_busy && !app->reading && !app->busy) g_main_loop_quit(app->loop);
+    if (app->closing && !app->download_busy && !app->reading && !app->busy &&
+        !app->manager_building && !app->manager_build_tasks) g_main_loop_quit(app->loop);
 }
 static void start_load_request(App *app, const char *group, gboolean groups_only) {
-    if (app->busy) return;
+    if (app->busy || app->queue_marking) return;
     guint type_idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
     const char *type = backend_type_name(type_idx);
     if (!*entry_text(app->connection)) {
@@ -1265,6 +1533,7 @@ static void start_load_request(App *app, const char *group, gboolean groups_only
     if (!groups_only) {
         catalog_free(app->catalog);
         app->catalog = catalog_new();
+        sync_queued_files(app);
         refresh_rows(app);
     }
     g_clear_object(&app->cancel); app->cancel = g_cancellable_new();
@@ -1294,6 +1563,7 @@ static void request_free(gpointer data) {
     DownloadRequest *r = data;
     if (r->files) g_ptr_array_unref(r->files);
     catalog_free(r->catalog_owner);
+    g_clear_pointer(&r->rate_samples, g_array_unref);
     if (r->temp_dir) g_rmdir(r->temp_dir);
     g_free(r->temp_dir); g_free(r->save_dir);
     settings_clear(&r->settings); g_mutex_clear(&r->progress.mutex); g_free(r);
@@ -1735,7 +2005,7 @@ static void transfer_finished(GObject *source, GAsyncResult *result, gpointer da
             g_mutex_lock(&r->progress.mutex);
             for (guint i = 0; i < r->files->len; ++i) {
                 NewsFile *file = g_ptr_array_index(r->files, i);
-                file->queued = FALSE;
+                set_file_queued(app, file, FALSE);
                 if (!file->saved_path) {
                     g_clear_pointer(&file->status, g_free);
                     file->progress = 0.0;
@@ -1745,6 +2015,11 @@ static void transfer_finished(GObject *source, GAsyncResult *result, gpointer da
             }
             g_mutex_unlock(&r->progress.mutex);
             app->clear_queue_on_finish = FALSE;
+        } else {
+            for (guint i = 0; i < r->files->len; ++i) {
+                NewsFile *file = g_ptr_array_index(r->files, i);
+                if (file->saved_path) set_file_queued(app, file, FALSE);
+            }
         }
         refresh_rows(app);
         manager_rebuild(app);
@@ -1781,7 +2056,8 @@ static void transfer_finished(GObject *source, GAsyncResult *result, gpointer da
     g_clear_object(&app->download_cancel);
     set_download_busy(app, FALSE);
     manager_rebuild(app);
-    if (app->closing && !app->reading && !app->busy) g_main_loop_quit(app->loop);
+    if (app->closing && !app->reading && !app->busy &&
+        !app->manager_building && !app->manager_build_tasks) g_main_loop_quit(app->loop);
 }
 /* Collects all checked/queued files plus any multi-selected files in O(N) time. */
 static GPtrArray *collect_target_files(App *app, gboolean *had_incomplete, gboolean queued_only,
@@ -1831,7 +2107,7 @@ static GPtrArray *collect_target_files(App *app, gboolean *had_incomplete, gbool
     return files;
 }
 static void start_transfer(App *app, const char *directory, gboolean queued_only, NewsFile *single_file) {
-    if (app->busy || app->download_busy) return;
+    if (app->busy || app->download_busy || app->manager_build_tasks || app->queue_marking) return;
     if (single_file && !single_file->queued) {
         status(app, "Queue the selected file before downloading it.");
         return;
@@ -1886,35 +2162,42 @@ static gboolean tick(gpointer data) {
         DownloadRequest *r = app->active;
         g_mutex_lock(&r->progress.mutex);
         guint ftotal = r->progress.files_total;
+        guint fdone = r->progress.files_done;
         guint64 bytes = r->progress.bytes;
+        gint64 first_byte_time = r->progress.first_byte_time;
         guint active_workers = r->progress.active_workers, worker_limit = r->progress.worker_limit;
-        guint fdone = 0;
-        double fraction = 0.0;
+        double active_fraction = 0.0;
         for (guint i = 0; i < r->files->len; ++i) {
             NewsFile *file = g_ptr_array_index(r->files, i);
-            fraction += CLAMP(file->progress, 0.0, 1.0);
-            if (file->progress >= 1.0) fdone++;
+            if (file->downloading)
+                active_fraction += CLAMP(file->progress, 0.0, 1.0);
         }
-        if (ftotal) fraction /= (double)ftotal;
+        double fraction = ftotal
+            ? CLAMP(((double)fdone + active_fraction) / ftotal, 0.0, 1.0)
+            : 0.0;
         g_mutex_unlock(&r->progress.mutex);
         gint64 elapsed_us = MAX(g_get_monotonic_time() - r->started, 1);
-        double rate = (double)bytes * 1000000.0 / (double)elapsed_us;
-        char *rate_text = format_download_rate(rate);
+        double rate = update_queue_download_rate(r, bytes, first_byte_time, g_get_monotonic_time());
+        char *rate_text = bytes ? format_download_rate(rate) : g_strdup("—");
+        char *received_text = bytes ? format_file_size(bytes) : g_strdup("0 B");
+        const char *stage = bytes ? "Receiving data" :
+                            active_workers ? "Connecting / waiting for first data" :
+                            fdone ? "Processing next file" : "Starting workers";
         char *text;
         if (ftotal > 1) {
-            text = g_strdup_printf("Queue: %u/%u files complete • Workers %u/%u • %.2f MiB received • %s • %.1f seconds",
-                fdone, ftotal, active_workers, worker_limit, bytes / 1048576.0, rate_text,
+            text = g_strdup_printf("Queue: %u/%u files processed • %s • Workers %u/%u • %s received • %s • %.1f seconds",
+                fdone, ftotal, stage, active_workers, worker_limit, received_text, rate_text,
                 elapsed_us / 1000000.0);
         } else {
-            text = g_strdup_printf("File: %.0f%% • Workers %u/%u • %.2f MiB received • %s • %.1f seconds",
-                fraction * 100.0, active_workers, worker_limit, bytes / 1048576.0, rate_text,
+            text = g_strdup_printf("File: %.0f%% processed • %s • Workers %u/%u • %s received • %s • %.1f seconds",
+                fraction * 100.0, stage, active_workers, worker_limit, received_text, rate_text,
                 elapsed_us / 1000000.0);
         }
         gtk_label_set_text(GTK_LABEL(app->progress_label), text);
         gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(app->progress_bar), CLAMP(fraction, 0.0, 1.0));
         manager_refresh(app, text, fraction);
         manager_update_rows(app);
-        g_free(text); g_free(rate_text);
+        g_free(text); g_free(rate_text); g_free(received_text);
     }
     return G_SOURCE_CONTINUE;
 }
@@ -1946,40 +2229,168 @@ static gint manager_file_compare(gconstpointer left, gconstpointer right, gpoint
     if (mode == 4) return g_ascii_strcasecmp(a->status ? a->status : "Queued", b->status ? b->status : "Queued");
     return g_ascii_strcasecmp(a->title, b->title);
 }
-static void manager_add_file(GPtrArray *files, GHashTable *seen, NewsFile *file) {
-    if (!file || (!file->queued && !file->saved_path && !file->status && !file->downloading)) return;
+static void manager_add_file(App *app, GPtrArray *files, GHashTable *seen, NewsFile *file) {
+    if (!file) return;
+    g_mutex_lock(&app->queue_mutex);
+    gboolean include = file->queued || file->saved_path || file->status || file->downloading;
+    g_mutex_unlock(&app->queue_mutex);
+    if (!include) return;
     if (!g_hash_table_contains(seen, file)) {
         g_hash_table_add(seen, file);
         g_ptr_array_add(files, file);
     }
 }
-static void manager_add_catalog(GPtrArray *files, GHashTable *seen, NewsCatalog *catalog) {
-    if (!catalog) return;
-    for (guint i = 0; i < catalog->files->len; ++i)
-        manager_add_file(files, seen, g_ptr_array_index(catalog->files, i));
+static void manager_build_request_free(gpointer data) {
+    ManagerBuildRequest *request = data;
+    g_ptr_array_unref(request->catalogs);
+    g_free(request);
 }
-static void manager_rebuild(App *app) {
-    if (!app->manager_store) return;
+static void manager_build_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel) {
+    (void)source;
+    ManagerBuildRequest *request = data;
     GPtrArray *files = g_ptr_array_new();
     GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
-    if (app->active) g_mutex_lock(&app->active->progress.mutex);
-    if (app->active) {
-        for (guint i = 0; i < app->active->files->len; ++i)
-            manager_add_file(files, seen, g_ptr_array_index(app->active->files, i));
+    for (guint c = 0; c < request->catalogs->len; ++c) {
+        NewsCatalog *catalog = g_ptr_array_index(request->catalogs, c);
+        for (guint i = 0; i < catalog->files->len; ++i) {
+            if ((i & 255U) == 0 && g_cancellable_is_cancelled(cancel)) {
+                g_hash_table_unref(seen);
+                g_ptr_array_unref(files);
+                g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Queue list building was cancelled");
+                return;
+            }
+            NewsFile *file = g_ptr_array_index(catalog->files, i);
+            manager_add_file(request->app, files, seen, file);
+        }
     }
-    manager_add_catalog(files, seen, app->pending_download_catalog);
-    manager_add_catalog(files, seen, app->catalog);
-    g_ptr_array_sort_with_data(files, manager_file_compare, GUINT_TO_POINTER(app->manager_sort_mode));
-    if (app->active) g_mutex_unlock(&app->active->progress.mutex);
     g_hash_table_unref(seen);
-    g_list_store_remove_all(app->manager_store);
-    for (guint i = 0; i < files->len; ++i) {
+    g_ptr_array_sort_with_data(files, manager_file_compare, GUINT_TO_POINTER(request->sort_mode));
+    g_task_return_pointer(task, files, (GDestroyNotify)g_ptr_array_unref);
+}
+static gboolean manager_append_rows(gpointer data) {
+    App *app = data;
+    const guint batch_size = 1024;
+    guint count = MIN(batch_size, app->manager_build_files->len - app->manager_build_index);
+    GPtrArray *rows = g_ptr_array_new_with_free_func(g_object_unref);
+    for (guint i = 0; i < count; ++i) {
         ViewerManagerRow *row = g_object_new(VIEWER_TYPE_MANAGER_ROW, NULL);
-        row->file = g_ptr_array_index(files, i);
-        g_list_store_append(app->manager_store, row);
-        g_object_unref(row);
+        row->file = g_ptr_array_index(app->manager_build_files, app->manager_build_index + i);
+        g_ptr_array_add(rows, row);
     }
-    g_ptr_array_unref(files);
+    guint old_count = g_list_model_get_n_items(G_LIST_MODEL(app->manager_store));
+    g_list_store_splice(app->manager_store, old_count, 0, rows->pdata, rows->len);
+    g_ptr_array_unref(rows);
+    app->manager_build_index += count;
+    if (app->manager_build_files->len) {
+        double fraction = (double)app->manager_build_index / app->manager_build_files->len;
+        char *text = g_strdup_printf("Building queue list: %u/%u", app->manager_build_index,
+                                     app->manager_build_files->len);
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(app->manager_progress), fraction);
+        gtk_progress_bar_set_text(GTK_PROGRESS_BAR(app->manager_progress), text);
+        g_free(text);
+    }
+    if (app->manager_build_index < app->manager_build_files->len)
+        return G_SOURCE_CONTINUE;
+
+    app->manager_append_source = 0;
+    g_clear_pointer(&app->manager_build_files, g_ptr_array_unref);
+    g_clear_pointer(&app->manager_build_catalogs, g_ptr_array_unref);
+    app->manager_building = FALSE;
+    set_busy(app, app->busy);
+    set_download_busy(app, app->download_busy);
+    manager_refresh(app, app->download_busy ? "Downloading…" : "Ready",
+                    app->download_busy ? gtk_progress_bar_get_fraction(GTK_PROGRESS_BAR(app->progress_bar)) : 0.0);
+    if (app->closing && !app->busy && !app->download_busy && !app->reading &&
+        !app->manager_building && !app->manager_build_tasks)
+        g_main_loop_quit(app->loop);
+    return G_SOURCE_REMOVE;
+}
+static void manager_build_finished(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)source;
+    App *app = data;
+    GTask *task = G_TASK(result);
+    ManagerBuildRequest *request = g_task_get_task_data(task);
+    if (app->manager_build_tasks) app->manager_build_tasks--;
+    if (request->generation != app->manager_build_generation) {
+        set_busy(app, app->busy);
+        set_download_busy(app, app->download_busy);
+        if (app->closing && !app->busy && !app->download_busy && !app->reading &&
+            !app->manager_building && !app->manager_build_tasks)
+            g_main_loop_quit(app->loop);
+        return;
+    }
+    g_clear_object(&app->manager_build_cancel);
+    GError *error = NULL;
+    app->manager_build_files = g_task_propagate_pointer(task, &error);
+    if (!app->manager_build_files) {
+        app->manager_building = FALSE;
+        set_busy(app, app->busy);
+        set_download_busy(app, app->download_busy);
+        manager_refresh(app, error ? error->message : "Could not build queue list", 0.0);
+        g_clear_error(&error);
+        if (app->closing && !app->busy && !app->download_busy && !app->reading &&
+            !app->manager_building && !app->manager_build_tasks)
+            g_main_loop_quit(app->loop);
+        return;
+    }
+    if (app->closing) {
+        g_clear_pointer(&app->manager_build_files, g_ptr_array_unref);
+        app->manager_building = FALSE;
+        set_busy(app, app->busy);
+        set_download_busy(app, app->download_busy);
+        if (!app->busy && !app->download_busy && !app->reading && !app->manager_build_tasks)
+            g_main_loop_quit(app->loop);
+        return;
+    }
+    app->manager_build_catalogs = g_ptr_array_new_with_free_func(catalog_free);
+    for (guint i = 0; i < request->catalogs->len; ++i)
+        g_ptr_array_add(app->manager_build_catalogs, catalog_ref(g_ptr_array_index(request->catalogs, i)));
+    app->manager_build_index = 0;
+    app->manager_append_source = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, manager_append_rows, app, NULL);
+    set_busy(app, app->busy);
+    set_download_busy(app, app->download_busy);
+}
+static void manager_add_build_catalog(ManagerBuildRequest *request, NewsCatalog *catalog) {
+    if (!catalog) return;
+    for (guint i = 0; i < request->catalogs->len; ++i)
+        if (g_ptr_array_index(request->catalogs, i) == catalog) return;
+    g_ptr_array_add(request->catalogs, catalog_ref(catalog));
+}
+static void manager_rebuild(App *app) {
+    if (!app->manager_store || app->closing) return;
+    if (app->download_busy) return;
+    if (app->manager_build_cancel) g_cancellable_cancel(app->manager_build_cancel);
+    if (app->manager_append_source) {
+        g_source_remove(app->manager_append_source);
+        app->manager_append_source = 0;
+    }
+    g_clear_pointer(&app->manager_build_files, g_ptr_array_unref);
+    g_clear_pointer(&app->manager_build_catalogs, g_ptr_array_unref);
+    app->manager_build_generation++;
+    app->manager_building = TRUE;
+    set_busy(app, app->busy);
+    set_download_busy(app, app->download_busy);
+    g_list_store_remove_all(app->manager_store);
+    g_hash_table_remove_all(app->manager_visible_rows);
+    manager_refresh(app, "Preparing queue list…", 0.0);
+
+    ManagerBuildRequest *request = g_new0(ManagerBuildRequest, 1);
+    request->app = app;
+    request->sort_mode = app->manager_sort_mode;
+    request->generation = app->manager_build_generation;
+    request->catalogs = g_ptr_array_new_with_free_func(catalog_free);
+    manager_add_build_catalog(request, app->catalog);
+    manager_add_build_catalog(request, app->pending_download_catalog);
+    if (app->active) manager_add_build_catalog(request, app->active->catalog_owner);
+    g_clear_object(&app->manager_build_cancel);
+    app->manager_build_cancel = g_cancellable_new();
+    GTask *task = g_task_new(NULL, app->manager_build_cancel, manager_build_finished, app);
+    g_task_set_task_data(task, request, manager_build_request_free);
+    app->manager_build_tasks++;
+    set_busy(app, app->busy);
+    set_download_busy(app, app->download_busy);
+    g_task_run_in_thread(task, manager_build_worker);
+    g_object_unref(task);
 }
 static void manager_row_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
     (void)factory; (void)data;
@@ -2006,8 +2417,31 @@ static void manager_row_update(App *app, ViewerManagerRow *row) {
     NewsFile *f = row->file;
     if (app->active) g_mutex_lock(&app->active->progress.mutex);
     double fraction = CLAMP(f->progress, 0.0, 1.0);
-    double rate = f->bytes_per_second;
     gboolean downloading = f->downloading;
+    guint64 downloaded_bytes = f->downloaded_bytes;
+    gint64 now = g_get_monotonic_time();
+    if (downloading) {
+        if (!row->rate_sampled || downloaded_bytes < row->rate_sample_bytes) {
+            row->rate_sampled = TRUE;
+            row->rate_sample_bytes = downloaded_bytes;
+            row->rate_sample_time = now;
+            row->displayed_rate = 0.0;
+        } else {
+            gint64 sample_elapsed = now - row->rate_sample_time;
+            if (sample_elapsed >= 200000) {
+                double sample_rate = (double)(downloaded_bytes - row->rate_sample_bytes) *
+                                     1000000.0 / (double)sample_elapsed;
+                double smoothing = MIN((double)sample_elapsed / 1500000.0, 1.0);
+                row->displayed_rate += smoothing * (sample_rate - row->displayed_rate);
+                row->rate_sample_bytes = downloaded_bytes;
+                row->rate_sample_time = now;
+            }
+        }
+    } else {
+        row->rate_sampled = FALSE;
+        row->displayed_rate = 0.0;
+    }
+    double rate = row->displayed_rate;
     gboolean queued = f->queued;
     gboolean failed = f->status && g_str_has_prefix(f->status, "Incomplete — ");
     gboolean downloaded = f->saved_path != NULL;
@@ -2049,6 +2483,7 @@ static void manager_row_bind(GtkSignalListItemFactory *factory, GtkListItem *ite
     (void)factory;
     App *app = data;
     ViewerManagerRow *row = VIEWER_MANAGER_ROW(gtk_list_item_get_item(item));
+    if (app->manager_visible_rows) g_hash_table_insert(app->manager_visible_rows, row->file, row);
     row->subject = g_object_get_data(G_OBJECT(item), "subject");
     row->article = g_object_get_data(G_OBJECT(item), "article");
     row->poster = g_object_get_data(G_OBJECT(item), "poster");
@@ -2059,21 +2494,22 @@ static void manager_row_bind(GtkSignalListItemFactory *factory, GtkListItem *ite
     manager_row_update(app, row);
 }
 static void manager_row_unbind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
-    (void)factory; (void)data;
+    (void)factory;
+    App *app = data;
     ViewerManagerRow *row = VIEWER_MANAGER_ROW(gtk_list_item_get_item(item));
+    if (row && app->manager_visible_rows &&
+        g_hash_table_lookup(app->manager_visible_rows, row->file) == row)
+        g_hash_table_remove(app->manager_visible_rows, row->file);
     if (row) row->subject = row->article = row->poster = row->date = row->size =
                  row->state = row->progress = NULL;
 }
 static void manager_update_rows(App *app) {
-    if (!app->manager_store) return;
-    guint count = g_list_model_get_n_items(G_LIST_MODEL(app->manager_store));
-    for (guint i = 0; i < count; ++i) {
-        ViewerManagerRow *row = g_list_model_get_item(G_LIST_MODEL(app->manager_store), i);
-        if (row) {
-            manager_row_update(app, row);
-            g_object_unref(row);
-        }
-    }
+    if (!app->manager_visible_rows) return;
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, app->manager_visible_rows);
+    while (g_hash_table_iter_next(&iter, NULL, &value))
+        manager_row_update(app, value);
 }
 static ViewerManagerRow *manager_selected_row(App *app) {
     if (!app->manager_selection) return NULL;
@@ -2091,7 +2527,7 @@ static void manager_remove_clicked(GtkButton *button, gpointer data) {
     (void)button; App *app = data;
     ViewerManagerRow *row = manager_selected_row(app);
     if (!row) { manager_refresh(app, "Select a queue entry first", 0); return; }
-    row->file->queued = FALSE;
+    set_file_queued(app, row->file, FALSE);
     if (!row->file->saved_path) {
         g_clear_pointer(&row->file->status, g_free);
         row->file->progress = 0.0;
@@ -2131,7 +2567,7 @@ static void clear_all_queued(App *app) {
     if (app->active) g_mutex_lock(&app->active->progress.mutex);
     for (guint i = 0; i < app->catalog->files->len; ++i) {
         NewsFile *file = g_ptr_array_index(app->catalog->files, i);
-        file->queued = FALSE;
+        set_file_queued(app, file, FALSE);
         if (!file->saved_path) {
             g_clear_pointer(&file->status, g_free);
             file->progress = 0.0;
@@ -2167,6 +2603,7 @@ static void build_download_manager(App *app, GtkWidget *box) {
     gtk_label_set_xalign(GTK_LABEL(manager_header), 0);
     gtk_box_append(GTK_BOX(box), manager_header);
     app->manager_store = g_list_store_new(VIEWER_TYPE_MANAGER_ROW);
+    app->manager_visible_rows = g_hash_table_new(g_direct_hash, g_direct_equal);
     app->manager_selection = gtk_single_selection_new(G_LIST_MODEL(g_object_ref(app->manager_store)));
     GtkListItemFactory *manager_factory = gtk_signal_list_item_factory_new();
     g_signal_connect(manager_factory, "setup", G_CALLBACK(manager_row_setup), app);
@@ -2242,7 +2679,8 @@ static void read_finished(GObject *source, GAsyncResult *result, gpointer data) 
         if (app->details) gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(app->details)), shown, -1); g_free(shown);
         g_clear_error(&error);
         set_reading(app, FALSE); g_clear_object(&app->read_cancel);
-        if (app->closing && !app->download_busy && !app->busy) g_main_loop_quit(app->loop);
+        if (app->closing && !app->download_busy && !app->busy &&
+            !app->manager_building && !app->manager_build_tasks) g_main_loop_quit(app->loop);
         return;
     }
     GdkTexture *texture = NULL; GError *image_error = NULL;
@@ -2260,10 +2698,11 @@ static void read_finished(GObject *source, GAsyncResult *result, gpointer data) 
     if (texture) g_object_unref(texture);
     article_content_free(c);
     set_reading(app, FALSE); g_clear_object(&app->read_cancel);
-    if (app->closing && !app->download_busy && !app->busy) g_main_loop_quit(app->loop);
+    if (app->closing && !app->download_busy && !app->busy &&
+        !app->manager_building && !app->manager_build_tasks) g_main_loop_quit(app->loop);
 }
 static void start_read_window(App *app) {
-    if (app->busy || app->reading) return;
+    if (app->busy || app->reading || app->manager_build_tasks || app->queue_marking) return;
     ViewerRow *row = first_selected_row(app, NULL);
     if (!row) { status(app, "Select an article first."); return; }
     NewsArticle *a = row->article;
@@ -2298,7 +2737,7 @@ static void read_window_clicked(GtkButton *button, gpointer data) { (void)button
 /* View image: reuses an already-saved copy, otherwise downloads the selected file (verified by the
  * normal yEnc/CRC path) into a private staging folder and opens it in the image viewer. */
 static void start_image_view(App *app) {
-    if (app->busy || app->download_busy) return;
+    if (app->busy || app->download_busy || app->manager_build_tasks || app->queue_marking) return;
     ViewerRow *row = first_selected_row(app, NULL);
     if (!row) { status(app, "Select an image file first."); return; }
     NewsFile *file = row->file ? row->file : row->article ? row->article->file : NULL;
@@ -2372,7 +2811,21 @@ static void choose_folder(GtkButton *button, gpointer data) {
 static gboolean close_window(GtkWindow *window, gpointer data) {
     (void)window; App *app = data;
     save_preferences(app);
-    if (app->busy || app->download_busy || app->reading) {
+    if (app->queue_mark_source) {
+        g_source_remove(app->queue_mark_source);
+        app->queue_mark_source = 0;
+        g_clear_pointer(&app->queue_mark_selection, gtk_bitset_unref);
+        app->queue_marking = FALSE;
+    }
+    if (app->manager_build_cancel) g_cancellable_cancel(app->manager_build_cancel);
+    if (app->manager_append_source) {
+        g_source_remove(app->manager_append_source);
+        app->manager_append_source = 0;
+        g_clear_pointer(&app->manager_build_files, g_ptr_array_unref);
+        g_clear_pointer(&app->manager_build_catalogs, g_ptr_array_unref);
+        app->manager_building = FALSE;
+    }
+    if (app->busy || app->download_busy || app->reading || app->manager_building || app->manager_build_tasks) {
         app->closing = TRUE;
         if (app->cancel) g_cancellable_cancel(app->cancel);
         if (app->download_cancel) g_cancellable_cancel(app->download_cancel);
@@ -2434,6 +2887,9 @@ int main(int argc, char **argv) {
     gtk_init();
     app_icon_setup(argv[0], "isotope-viewer");
     App app = {0}; app.loop = g_main_loop_new(NULL, FALSE);
+    g_mutex_init(&app.queue_mutex);
+    app.queue_count_files = g_hash_table_new(g_direct_hash, g_direct_equal);
+    app.visible_rows = g_hash_table_new(g_direct_hash, g_direct_equal);
     app.stream_file_positions = g_hash_table_new(g_direct_hash, g_direct_equal);
     app.conn_by_type[0] = g_strdup(catalog_default_connection("sqlite"));
     app.conn_by_type[1] = g_strdup(catalog_default_connection("mysql"));
@@ -2515,8 +2971,20 @@ int main(int argc, char **argv) {
     GtkExpression *group_expr = gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string");
     app.group_dropdown = gtk_drop_down_new(G_LIST_MODEL(g_object_ref(app.group_list)), group_expr);
     gtk_drop_down_set_enable_search(GTK_DROP_DOWN(app.group_dropdown), TRUE);
+    const char *sort_modes[] = {
+        "Default order", "Subject header (A–Z)", "Subject header (Z–A)",
+        "From / poster header (A–Z)", "From / poster header (Z–A)",
+        "Date header (newest)", "Date header (oldest)", "Article # (newest)", "Article # (oldest)",
+        "Size (largest)", "Size (smallest)", "Newsgroups header (A–Z)", "Newsgroups header (Z–A)",
+        "Message-ID header (A–Z)", "Message-ID header (Z–A)",
+        "References header (A–Z)", "References header (Z–A)", NULL
+    };
+    app.sort = gtk_drop_down_new_from_strings(sort_modes);
+    gtk_widget_set_tooltip_text(app.sort,
+        "Sort by Subject/name, From/poster, Date, Newsgroups, Message-ID, References, article number, or file size");
     block_scroll_changes(app.mode); block_scroll_changes(app.group_dropdown);
     block_scroll_changes(app.dbtype); block_scroll_changes(app.db_dropdown); block_scroll_changes(app.security);
+    block_scroll_changes(app.sort);
     app.search = text_entry("Search terms: martin -spam file:.zip -file:.zip");
     gtk_widget_set_hexpand(app.search, TRUE);
     gtk_widget_set_tooltip_text(app.search,
@@ -2526,6 +2994,8 @@ int main(int argc, char **argv) {
     gtk_box_append(GTK_BOX(filterrow), app.mode);
     gtk_box_append(GTK_BOX(filterrow), gtk_label_new("Group"));
     gtk_box_append(GTK_BOX(filterrow), app.group_dropdown);
+    gtk_box_append(GTK_BOX(filterrow), gtk_label_new("Sort"));
+    gtk_box_append(GTK_BOX(filterrow), app.sort);
     app.hide_incomplete = gtk_check_button_new_with_label("Hide incomplete files");
     gtk_widget_set_tooltip_text(app.hide_incomplete, "Hide files (and their articles) that are missing part headers or are ambiguous");
     app.hide_spam = gtk_check_button_new_with_label("Hide likely spam");
@@ -2541,6 +3011,7 @@ int main(int argc, char **argv) {
     app.selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(app.store)));
     GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
     g_signal_connect(factory, "setup", G_CALLBACK(row_setup), &app); g_signal_connect(factory, "bind", G_CALLBACK(row_bind), &app);
+    g_signal_connect(factory, "unbind", G_CALLBACK(row_unbind), &app);
     app.list_widget = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(app.selection)), factory);
     g_signal_connect(app.list_widget, "activate", G_CALLBACK(row_activated), &app);
     GtkWidget *scroll = gtk_scrolled_window_new(); gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app.list_widget);
@@ -2597,6 +3068,7 @@ int main(int argc, char **argv) {
     g_signal_connect(app.settings_button, "clicked", G_CALLBACK(show_settings), &app);
     g_signal_connect(app.search, "changed", G_CALLBACK(search_changed), &app);
     g_signal_connect(app.mode, "notify::selected", G_CALLBACK(mode_changed), &app);
+    g_signal_connect(app.sort, "notify::selected", G_CALLBACK(sort_changed), &app);
     g_signal_connect(app.hide_incomplete, "toggled", G_CALLBACK(hide_incomplete_toggled), &app);
     g_signal_connect(app.hide_text, "toggled", G_CALLBACK(hide_incomplete_toggled), &app);
     g_signal_connect(app.hide_spam, "toggled", G_CALLBACK(hide_incomplete_toggled), &app);
@@ -2628,11 +3100,19 @@ int main(int argc, char **argv) {
     gtk_window_present(app.window); g_main_loop_run(app.loop);
     g_source_remove(timer); gtk_window_destroy(app.settings_window); gtk_window_destroy(app.window);
     for (int i = 0; i < 3; ++i) g_free(app.conn_by_type[i]);
+    g_clear_pointer(&app.queue_mark_selection, gtk_bitset_unref);
+    g_hash_table_unref(app.visible_rows);
+    g_hash_table_unref(app.queue_count_files);
+    g_clear_object(&app.manager_build_cancel);
+    g_clear_pointer(&app.manager_build_files, g_ptr_array_unref);
+    g_clear_pointer(&app.manager_build_catalogs, g_ptr_array_unref);
+    g_hash_table_unref(app.manager_visible_rows);
     g_clear_object(&app.manager_selection); g_clear_object(&app.manager_store);
     g_object_unref(app.db_list); g_object_unref(app.group_list); g_object_unref(app.selection); g_object_unref(app.store);
     catalog_free(app.catalog); catalog_free(app.pending_download_catalog);
     if (app.all_groups) g_ptr_array_unref(app.all_groups);
     g_hash_table_unref(app.stream_file_positions); g_free(app.loaded_group); g_free(app.post_from);
+    g_mutex_clear(&app.queue_mutex);
     g_clear_object(&app.cancel); g_clear_object(&app.download_cancel); g_clear_object(&app.read_cancel);
     g_free(app.preferences); g_free(app.config_db); g_main_loop_unref(app.loop);
     mysql_library_end();

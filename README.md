@@ -319,6 +319,9 @@ Preferences and filters are remembered between runs.
 
 - **Files** lists yEnc files grouped from their parts; **Articles** lists individual posts; **Text articles**
   shows text posts as `References`-based discussion threads.
+- Use **Sort** to order the current list by the Subject, From/poster, Date, Newsgroups, Message-ID, or References
+  header, or by article number or file size. Choose either direction where applicable. The default order
+  preserves the existing article sequence and threaded layout.
 - Search terms are ANDed across subject, filename, poster, group, date, Message-ID, article number, status, and
   queue state. Prefix a term with `-` to exclude it; prefix it with `file:` to search filenames only. For
   example, `martin -live file:.zip -file:sample` includes matching Martin ZIP listings but excludes live and
@@ -329,8 +332,12 @@ Preferences and filters are remembered between runs.
   and supports quoted replies through NNTP POST.
 - Checking a file adds it to the bottom **Download Manager**; unchecking removes it. The manager shows every
   queued/downloaded file, per-file progress, poster/date/size/state, sorting, stop, remove, delete, and clear
-  controls. Multi-file queues use up to the configured worker count (default 4, maximum 64); multipart pieces
-  are assembled and verified by size and CRC32. Existing files are never overwritten.
+  controls. Large queue changes are processed in batches and the manager list is built incrementally to keep
+  the reader responsive; downloads can start once the queue scan completes, without waiting for every row to
+  appear. Transfer status reports processed files, received bytes, and a rolling payload-speed estimate;
+  per-file speeds are smoothed as data arrives, and connection setup is shown separately. Multi-file queues use up to the
+  configured worker count (default 4, maximum 64); multipart pieces are assembled and verified by size and
+  CRC32. Existing files are never overwritten.
 
 ### hydrogen-group-viewer
 

@@ -203,6 +203,10 @@ int main(int argc, char **argv) {
         TransferProgress progress = {0}; g_mutex_init(&progress.mutex);
         char *summary = download_queued_files(queue, &s, &progress, cancel, &error);
         int result = summary ? 0 : 1;
+        if (progress.bytes && !progress.first_byte_time) {
+            g_printerr("Download progress did not record its first received data\n");
+            result = 1;
+        }
         if (summary) {
             guint verified = 0, with_rate = 0;
             guint64 file_bytes = 0;

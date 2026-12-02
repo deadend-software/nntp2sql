@@ -18,6 +18,7 @@ typedef struct {
     guint done, total;
     guint files_done, files_total;
     guint64 bytes;
+    gint64 first_byte_time;
     guint active_workers, worker_limit, worker_peak;
     const char *current_title;
 } TransferProgress;
@@ -105,6 +106,7 @@ static gboolean news_connect(NewsConnection *n, const TransferSettings *s, GCanc
     GSocketConnection *socket = g_socket_client_connect_to_host(client, s->host, (guint16)s->port, cancel, error);
     g_object_unref(client);
     if (!socket) return FALSE;
+    g_socket_set_timeout(g_socket_connection_get_socket(socket), s->timeout ? s->timeout : 20);
     n->stream = G_IO_STREAM(socket);
     n->input = G_BUFFERED_INPUT_STREAM(g_buffered_input_stream_new(g_io_stream_get_input_stream(n->stream)));
     int code = news_response(n, error);
@@ -202,10 +204,13 @@ static gboolean fetch_part(NewsConnection *n, PartJob *job, TransferPool *pool, 
             guint64 delta = job->decoder.written - job->reported_bytes;
             job->reported_bytes = job->decoder.written;
             g_mutex_lock(&pool->progress->mutex);
+            gint64 now = g_get_monotonic_time();
+            if (!pool->progress->first_byte_time) pool->progress->first_byte_time = now;
+            if (!pool->file->downloaded_bytes) pool->file->transfer_started = now;
             pool->progress->bytes += delta;
             pool->file->downloaded_bytes += delta;
             if (job->decoder.size) pool->file->size = job->decoder.size;
-            gint64 elapsed = g_get_monotonic_time() - pool->file->transfer_started;
+            gint64 elapsed = now - pool->file->transfer_started;
             if (elapsed > 0) pool->file->bytes_per_second =
                 (double)pool->file->downloaded_bytes * 1000000.0 / (double)elapsed;
             if (pool->file->size) {
@@ -484,8 +489,14 @@ typedef struct {
     GError *first_error;
 } QueueDownload;
 
+typedef struct {
+    QueueDownload *queue;
+    guint workers;
+} QueueFileWorker;
+
 static gpointer queue_file_worker(gpointer data) {
-    QueueDownload *queue = data;
+    QueueFileWorker *worker = data;
+    QueueDownload *queue = worker->queue;
     NewsConnection connection = {0};
     for (;;) {
         g_mutex_lock(&queue->mutex);
@@ -500,12 +511,14 @@ static gpointer queue_file_worker(gpointer data) {
         file->progress = 0.0;
         g_mutex_unlock(&queue->progress->mutex);
 
-        TransferSettings single_worker = *queue->settings;
-        single_worker.workers = 1;
+        TransferSettings file_settings = *queue->settings;
+        file_settings.workers = worker->workers;
+        NewsConnection *reuse_connection = worker->workers == 1 ? &connection : NULL;
+        if (worker->workers > 1) news_close(&connection);
         GError *file_error = NULL;
         gboolean partial = FALSE;
-        char *saved = download_file(file, &single_worker, queue->progress, queue->cancel,
-                                    &file_error, TRUE, &connection, &partial);
+        char *saved = download_file(file, &file_settings, queue->progress, queue->cancel,
+                                    &file_error, TRUE, reuse_connection, &partial);
         g_mutex_lock(&queue->progress->mutex);
         file->elapsed = (g_get_monotonic_time() - started) / 1000000.0;
         file->downloading = FALSE;
@@ -519,7 +532,6 @@ static gpointer queue_file_worker(gpointer data) {
             }
             g_free(file->saved_path);
             file->saved_path = g_strdup(saved);
-            file->queued = FALSE;
         } else {
             file->status = g_strdup_printf("Incomplete — %s",
                                            file_error ? file_error->message : "Download failed");
@@ -561,6 +573,7 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
     progress->done = 0;
     progress->total = 0;
     progress->bytes = 0;
+    progress->first_byte_time = 0;
     progress->active_workers = 0;
     progress->worker_limit = settings->workers;
     progress->worker_peak = 0;
@@ -578,16 +591,42 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
         queue.cancel = cancel;
         g_mutex_init(&queue.mutex);
         GThread *threads[64];
+        QueueFileWorker worker_data[64];
         guint started = 0;
         guint workers = MIN(settings->workers, files->len);
         for (guint i = 0; i < workers; ++i) {
+            worker_data[i].queue = &queue;
+            worker_data[i].workers = 1;
+        }
+        guint remaining_workers = settings->workers - workers;
+        while (remaining_workers > 0) {
+            guint selected = G_MAXUINT, selected_capacity = 0;
+            for (guint i = 0; i < workers; ++i) {
+                NewsFile *file = g_ptr_array_index(files, i);
+                guint capacity = MAX(file->parts_count, 1U);
+                if (worker_data[i].workers >= capacity) continue;
+                if (selected == G_MAXUINT ||
+                    (guint64)worker_data[i].workers * selected_capacity <
+                    (guint64)worker_data[selected].workers * capacity) {
+                    selected = i;
+                    selected_capacity = capacity;
+                }
+            }
+            if (selected == G_MAXUINT) break;
+            worker_data[selected].workers++;
+            remaining_workers--;
+        }
+        for (guint i = 0; i < workers; ++i) {
             GError *thread_error = NULL;
-            GThread *thread = g_thread_try_new("yenc-file", queue_file_worker, &queue, &thread_error);
+            GThread *thread = g_thread_try_new("yenc-file", queue_file_worker, &worker_data[i], &thread_error);
             if (thread) threads[started++] = thread;
             else if (thread_error) g_warning("Could not start a queued file worker: %s", thread_error->message);
             g_clear_error(&thread_error);
         }
-        if (!started) queue_file_worker(&queue);
+        if (!started) {
+            QueueFileWorker fallback = {&queue, 1};
+            queue_file_worker(&fallback);
+        }
         for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
 
         guint succeeded = queue.succeeded;
@@ -642,7 +681,6 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
             }
             g_free(f->saved_path);
             f->saved_path = g_strdup(saved);
-            f->queued = FALSE;
             g_free(last_saved);
             last_saved = saved;
             ok_count++;
