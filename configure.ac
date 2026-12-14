@@ -1,5 +1,5 @@
 AC_PREREQ([2.69])
-AC_INIT([nntp2sql],[0.7-beta],[support@example.com])
+AC_INIT([nntp2sql],[0.78beta],[support@example.com])
 AC_CANONICAL_HOST
 AC_CONFIG_AUX_DIR([build-aux])
 AM_INIT_AUTOMAKE([foreign subdir-objects])
@@ -9,9 +9,11 @@ AC_CONFIG_HEADERS([config.h])
 # Programs
 AC_PROG_CC
 AC_PROG_INSTALL
+PKG_PROG_PKG_CONFIG
 # Option to build viewer
 AC_ARG_ENABLE([viewer], AS_HELP_STRING([--enable-viewer],[Build GTK viewer (isotope-viewer)]), [], [enable_viewer=yes])
 AM_CONDITIONAL([BUILD_VIEWER],[test "x$enable_viewer" = "xyes"])
+AC_ARG_ENABLE([tetra], AS_HELP_STRING([--disable-tetra],[Do not build the ncurses frontend]), [], [enable_tetra=yes])
 AC_ARG_ENABLE([static],
   AS_HELP_STRING([--enable-static],[Link executables statically (requires static dependency libraries)]),
   [], [enable_static=no])
@@ -28,7 +30,22 @@ AM_CONDITIONAL([HOST_DARWIN],[test "x$host_darwin" = "xyes"])
 AM_CONDITIONAL([HOST_WINDOWS],[test "x$host_windows" = "xyes"])
 if test "x$host_windows" = "xyes"; then
   AC_CHECK_TOOL([WINDRES],[windres])
+  if test "x$enable_tetra" = "xyes"; then
+    AC_MSG_WARN([Tetra requires POSIX process APIs and will not be built for Windows])
+    enable_tetra=no
+  fi
 fi
+
+TETRA_NCURSES_LIBS=
+if test "x$enable_tetra" = "xyes"; then
+  PKG_CHECK_MODULES([TETRA_NCURSES],[ncursesw],[],[
+    PKG_CHECK_MODULES([TETRA_NCURSES],[ncurses],[],[
+      AC_MSG_ERROR([ncurses development files are required for Tetra; install ncurses-devel or use --disable-tetra])
+    ])
+  ])
+fi
+AC_SUBST([TETRA_NCURSES_LIBS])
+AM_CONDITIONAL([BUILD_TETRA],[test "x$enable_tetra" = "xyes"])
 
 # Default CFLAGS if not set
 if test -z "$CFLAGS"; then
@@ -98,5 +115,5 @@ AM_CONDITIONAL([WITH_MYSQL],[test "$HAVE_MYSQL" = "yes"])
 AM_CONDITIONAL([WITH_GTK],[test "$HAVE_GTK" = "yes"])
 
 # Outputs
-AC_CONFIG_FILES([Makefile])
+AC_CONFIG_FILES([Makefile bin/Makefile])
 AC_OUTPUT

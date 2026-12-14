@@ -1,5 +1,5 @@
 .\" Manual page for nntp2sql
-.TH NNTP2SQL 1 "2026-11-30" "nntp2sql beta 0.7" "User Commands"
+.TH NNTP2SQL 1 "2026-12-14" "nntp2sql 0.78beta" "User Commands"
 .SH NAME
 nntp2sql \- download Usenet (NNTP) article headers into a SQL database
 .SH SYNOPSIS
@@ -12,6 +12,13 @@ nntp2sql \- download Usenet (NNTP) article headers into a SQL database
 .I NAME
 .B \-\-group
 .I GROUP
+.RI [ options ]
+.br
+.B nntp2sql
+.B \-\-group
+.I GROUP
+.B \-\-read\-article
+.I NUMBER
 .RI [ options ]
 .br
 .B nntp2sql
@@ -28,18 +35,28 @@ with no arguments prints the full option reference and exits with status 0.
 connects to an NNTP news server, reads the article headers of a newsgroup, and stores them in a
 SQLite, MySQL/MariaDB or PostgreSQL database. It supports implicit TLS and STARTTLS, optional
 authentication, a pool of parallel server connections, automatic reconnect and retry, and a live
-progress bar.
+progress display with article and byte rates. The display adapts to terminal width.
 .PP
 Each article is stored once per (group, article number). The database carries a unique index on
 .IR "(group_name, artnum)" ,
 and every write is an update-or-insert, so fetching the same range again updates existing rows
-instead of adding duplicates. Only headers are downloaded; article bodies and attached files are
+instead of adding duplicates. Bulk downloads store only headers; article bodies and attached files are
 fetched on demand by
 .BR isotope-viewer (1).
+.PP
+The single-article mode reads an article directly from an NNTP server without storing it. It can use the
+normal config file without opening a database, or settings from a database when
+.B \-\-load\-config\-db
+is requested.
 .PP
 Besides downloading, the program can list every group a server carries, remove duplicate rows, export
 stored articles to HTML, create empty databases, and save its options to a file and/or into the
 database so later runs and the viewers can start from them.
+.PP
+The
+.B tetra
+ncurses frontend can edit profiles and launch this program. See
+.BR tetra (1).
 .SH OPTIONS
 Options that take a value accept it as the next argument. Operations marked
 .I exits
@@ -100,15 +117,37 @@ Database login (defaults: user root for MySQL and postgres for PostgreSQL; empty
 .SS What to download
 .TP
 .BI \-\-group " GROUP"
-Newsgroup to fetch, for example
+Newsgroup to fetch or read, for example
 .BR alt.binaries.sounds.lossless.jazz .
 .TP
+.BI \-\-read\-article " NUMBER"
+Read this article number from the selected
+.BR \-\-group .
+All headers are fetched with NNTP
+.BR HEAD .
+This mode does not store the article and does not need a database when using file configuration. Use
+.B \-\-load\-config\-db
+with
+.B \-\-db\-type
+and
+.B \-\-db\-name
+to apply a saved database profile. The article number must be positive. This option cannot be combined
+with bulk downloading, database maintenance, export, or config-writing operations.
+.TP
+.B \-\-read\-body
+Also fetch and include the article body, using NNTP
+.BR ARTICLE .
+Requires
+.BR \-\-read\-article .
+.TP
 .BR \-\-headers\-only ", " \-\-xover
-Fetch overview headers. The client uses standard OVER when advertised and falls back to XOVER otherwise.
+Fetch overview headers. This is the default. The client uses standard OVER when advertised and falls back to XOVER otherwise.
 Requests contain up to 500 article numbers by default and are distributed across the parallel worker
 connections. The range can be changed with
 .BR \-\-batch-size .
-Without this option, each article's full header is requested individually with HEAD.
+.TP
+.BR \-\-no\-headers\-only ", " \-\-full\-headers
+Fetch each article's full header individually with HEAD instead of using OVER/XOVER.
 .TP
 .BI \-\-limit " N"
 Fetch only the newest
@@ -277,6 +316,7 @@ win.
 By themselves, the two load options only show the settings and exit, without contacting any server or
 downloading anything. When the command line also asks for work, such as
 .BR \-\-group ,
+.BR \-\-read\-article ,
 .BR \-\-limit ,
 .BR \-\-since
 or
@@ -284,6 +324,8 @@ or
 they read the settings and then carry out that work. For example,
 .B nntp2sql \-\-db\-name news0 \-\-load\-config\-db \-\-group alt.test
 takes the server, login and other settings from the database and downloads the group's headers.
+The same settings can be used to read one article with
+.BR \-\-read\-article .
 .PP
 Combining a read option with a save option copies settings between the two places, then exits:
 .B \-\-load\-config\-db \-\-save\-config
@@ -314,8 +356,39 @@ Write the current options to
 and exit.
 .SS Output
 .TP
+.BI \-\-output " FILE" "\fR, \fB\-\-output-file\fI FILE"
+Save single-article output to
+.IR FILE .
+Without this option, output is written to standard output. Existing files are overwritten.
+.TP
+.BI \-\-output-format " text|json"
+Select the single-article output format. The default is
+.BR text .
+JSON includes the server, group, article number, common parsed metadata, every header field (including
+duplicate fields), the raw header block, and the body when
+.B \-\-read-body
+was requested. Text output displays the same headers and optional body. Control characters in text output
+are escaped.
+.TP
 .BI \-\-progress\-width " N"
-Width of the progress bar in characters, 5\-200 (default 24).
+Preferred progress-bar width in characters, 5\-200 (default 24). The live display adapts to the current
+terminal width and redraws after a resize.
+.TP
+.BI \-\-progress\-mode " MODE"
+Choose the live progress display:
+.BR adaptive
+(default) adapts its detail to terminal width;
+.B compact
+shows a short bar, percentage and count;
+.B detailed
+shows rates, ETA, thread counts, and the current item; or
+.B off
+disables the live display. The selected mode can also be set with the
+.B progress_mode
+configuration key.
+.TP
+.B \-\-show-speed
+Print average article and byte speeds at the end of each group. Live progress rates are shown regardless.
 .TP
 .B \-\-verbose
 Print informational messages as well as warnings and errors.
@@ -342,6 +415,13 @@ cd build
 make
 .fi
 .RE
+.PP
+Executables are built in
+.B bin/
+under the build directory (or in the repository's
+.B bin/
+for an in-tree build). Installation still uses the configured system
+.BR bindir .
 .PP
 Use
 .B ../configure --enable-static
@@ -386,6 +466,7 @@ Config file keys:
 .BR headers_only ,
 .BR limit ,
 .BR progress_width ,
+.BR progress_mode ,
 .BR threads ,
 .BR retries .
 The provider preset, batch size and compression switches are command-line settings and are not written
@@ -493,6 +574,78 @@ such as FTS5 serve particular features and are not general-purpose accelerators.
 .PP
 Back up before tuning and measure after each change. These examples are starting points, not an exhaustive
 or universally beneficial list.
+.SH PERFORMANCE PROFILES AND OPTIMIZATION
+The following are practical starting profiles, not hard minimum requirements or guaranteed article rates.
+Server limits, header size, NNTP latency, database durability, storage and other workloads all affect results.
+Measure both articles per second and bytes per second on a representative group.
+.SS Local MySQL / MariaDB
+.IP \(bu 2
+Minimum practical: 4 modern CPU cores, 8 GB RAM and a SATA SSD; start with 4\-8
+.B \-\-threads
+and the default
+.B \-\-batch-size 500.
+.IP \(bu 2
+Recommended: 8 cores (or 4 fast cores), 16\-32 GB RAM and NVMe storage; compare 8 and 16 workers.
+.IP \(bu 2
+High performance: 12\-16 cores, 32\-64 GB RAM and fast NVMe with sustained writes; benchmark 16\-32 workers
+before increasing further. More workers may not help once NNTP or the serialized database writer is saturated.
+.PP
+The database and downloader share memory and storage in this setup. Keep the DB on local SSD/NVMe. Size
+.B innodb_buffer_pool_size
+for the active data and index set, not just total RAM. The commonly suggested 50\-70% of RAM is only a
+starting range for a dedicated database server, not a shared desktop.
+.SS Remote database on a LAN
+.IP \(bu 2
+Minimum practical: 4 cores and 8 GB on the downloader; 4 cores, 16 GB and SSD on the DB host; wired 1 GbE.
+.IP \(bu 2
+Recommended: 8 cores and 16 GB on the downloader; 8 cores, 32 GB and NVMe on the DB host; 2.5 or 10 GbE.
+.IP \(bu 2
+High performance: 12\-16 cores and 32 GB on the downloader; 12\-16 cores, 64 GB and fast NVMe on the DB host;
+10 GbE. A low-latency path (typically under 1 ms RTT) is useful; benchmark 8\-32 workers.
+.PP
+Use batch size 500 to begin. Wi-Fi, network congestion, firewall inspection and storage latency can make a
+nominally fast LAN slower than its link rate. More NNTP workers do not parallelize SQL writes.
+.SS WAN / Internet-connected NNTP or database
+.IP \(bu 2
+Minimum practical: 4 cores, 8 GB RAM and a stable 25\-50 Mbit/s link; begin with 8\-16 workers.
+.IP \(bu 2
+Recommended: 8 cores, 16 GB RAM and 100\-300 Mbit/s; compare 8, 16 and 32 workers while observing errors
+and network utilization.
+.IP \(bu 2
+High performance: 12\-16 cores, 32\-64 GB RAM and 1 Gbit/s or faster; benchmark 16\-32 workers and stay
+within provider/account connection limits.
+.PP
+100 Mbit/s is 12.5 MB/s raw and 1 Gbit/s is 125 MB/s raw, before protocol/TLS overhead and competing traffic.
+Actual articles per second depends on the number of bytes transferred per article. Compression may reduce WAN
+traffic when supported, but consumes CPU.
+.PP
+Avoid placing the database across a high-latency WAN if possible. Each article write is issued through one
+database connection, so database round-trip time can dominate; run the downloader on the database host or
+in the same region/VPC. A local database-file or local-MySQL run is a useful comparison baseline.
+.SS Optimization checklist
+.IP 1. 4
+Prefer
+.B \-\-headers-only
+to request OVER/XOVER ranges. Full HEAD mode sends a request per article.
+.IP 2. 4
+Keep
+.B \-\-batch-size 500
+initially; smaller batches add protocol round trips. Use 1 for diagnosis or a server compatibility issue.
+.IP 3. 4
+Tune
+.B \-\-threads
+in steps such as 4, 8, 16 and 32. Stop when rates flatten, errors increase, or CPU, storage, network or DB
+latency saturates.
+.IP 4. 4
+Test
+.B \-\-compress
+on the actual server. It is negotiated only when advertised; it may save WAN bandwidth but use additional CPU.
+.IP 5. 4
+Monitor per-core CPU, memory and swap, disk latency/queue, network throughput/drops, DB waits and NNTP errors.
+A power-saving governor alone does not establish throttling; compare actual clock and CPU utilization under load.
+.IP 6. 4
+Change one setting at a time and repeat the same workload. Do not weaken database durability settings unless the
+possible data loss is understood and acceptable.
 .SH EXAMPLES
 Newest 5000 articles of a group into a local SQLite file:
 .PP
@@ -501,6 +654,23 @@ Newest 5000 articles of a group into a local SQLite file:
 nntp2sql \-\-host news.example.com \-\-ssl \-\-user me \-\-pass secret \e
     \-\-db\-type sqlite \-\-db\-name news.db \-\-init\-db \e
     \-\-group alt.test \-\-limit 5000 \-\-headers\-only
+.fi
+.RE
+.PP
+Read one article using the saved file configuration and print its headers:
+.PP
+.RS
+.nf
+nntp2sql \-\-group alt.test \-\-read\-article 12345
+.fi
+.RE
+.PP
+Read its body too and save JSON using database settings:
+.PP
+.RS
+.nf
+nntp2sql \-\-db\-type sqlite \-\-db\-name news.db \-\-load\-config\-db \e
+    \-\-read\-article 12345 \-\-read\-body \-\-output\-format json \-\-output article.json
 .fi
 .RE
 .PP
@@ -582,9 +752,8 @@ Database connection, schema or statement failure.
 .B 30
 Runtime error, or a download that finished with failed requests or writes.
 .PP
-Pressing Ctrl+C requests a clean stop: workers finish their current request, periodic transaction commits
-preserve stored progress, and the exit status is 130. If a network or database driver remains blocked,
-the process force-exits after two seconds so it cannot remain stuck in a join.
+Pressing Ctrl+C requests a clean stop: workers unwind, stored progress is committed, and the exit status
+is 130.
 .SH FILES
 .TP
 .B ~/.config/nntp2sql/nntp2sql.conf

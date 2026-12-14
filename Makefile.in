@@ -14,7 +14,6 @@
 
 @SET_MAKE@
 
-
 VPATH = @srcdir@
 am__is_gnu_make = { \
   if test -z '$(MAKELEVEL)'; then \
@@ -91,12 +90,8 @@ PRE_UNINSTALL = :
 POST_UNINSTALL = :
 build_triplet = @build@
 host_triplet = @host@
-bin_PROGRAMS = nntp2sql$(EXEEXT) $(am__EXEEXT_1)
-@BUILD_VIEWER_TRUE@am__append_1 = isotope-viewer hydrogen-group-viewer
-@HOST_DARWIN_TRUE@am__append_2 = -framework AppKit -lobjc
-@HOST_WINDOWS_TRUE@am__append_3 = icons/isotope-viewer_rc.o
-@HOST_WINDOWS_TRUE@am__append_4 = icons/hydrogen-group-viewer_rc.o
-@BUILD_VIEWER_TRUE@am__append_5 = man/isotope-viewer.1 man/hydrogen-group-viewer.1
+@BUILD_VIEWER_TRUE@am__append_1 = man/isotope-viewer.1 man/hydrogen-group-viewer.1
+@BUILD_TETRA_TRUE@am__append_2 = man/tetra.1
 subdir = .
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/configure.ac
@@ -116,34 +111,6 @@ mkinstalldirs = $(install_sh) -d
 CONFIG_HEADER = config.h
 CONFIG_CLEAN_FILES =
 CONFIG_CLEAN_VPATH_FILES =
-@BUILD_VIEWER_TRUE@am__EXEEXT_1 = isotope-viewer$(EXEEXT) \
-@BUILD_VIEWER_TRUE@	hydrogen-group-viewer$(EXEEXT)
-am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(man1dir)" \
-	"$(DESTDIR)$(desktopdir)" "$(DESTDIR)$(icon128dir)" \
-	"$(DESTDIR)$(icon16dir)" "$(DESTDIR)$(icon22dir)" \
-	"$(DESTDIR)$(icon24dir)" "$(DESTDIR)$(icon256dir)" \
-	"$(DESTDIR)$(icon32dir)" "$(DESTDIR)$(icon48dir)" \
-	"$(DESTDIR)$(icon512dir)" "$(DESTDIR)$(icon64dir)" \
-	"$(DESTDIR)$(iconsvgdir)" "$(DESTDIR)$(pkgdatadir)"
-PROGRAMS = $(bin_PROGRAMS)
-am__dirstamp = $(am__leading_dot)dirstamp
-am_hydrogen_group_viewer_OBJECTS =  \
-	gui/hydrogen_group_viewer-group_viewer.$(OBJEXT)
-hydrogen_group_viewer_OBJECTS = $(am_hydrogen_group_viewer_OBJECTS)
-hydrogen_group_viewer_DEPENDENCIES = $(HYDROGEN_ICON_OBJ)
-hydrogen_group_viewer_LINK = $(CCLD) $(hydrogen_group_viewer_CFLAGS) \
-	$(CFLAGS) $(hydrogen_group_viewer_LDFLAGS) $(LDFLAGS) -o $@
-am_isotope_viewer_OBJECTS = gui/isotope_viewer-viewer.$(OBJEXT)
-isotope_viewer_OBJECTS = $(am_isotope_viewer_OBJECTS)
-isotope_viewer_DEPENDENCIES = $(ISOTOPE_ICON_OBJ)
-isotope_viewer_LINK = $(CCLD) $(isotope_viewer_CFLAGS) $(CFLAGS) \
-	$(isotope_viewer_LDFLAGS) $(LDFLAGS) -o $@
-am_nntp2sql_OBJECTS = nntp2sql-main.$(OBJEXT) \
-	src/nntp2sql-export_html.$(OBJEXT)
-nntp2sql_OBJECTS = $(am_nntp2sql_OBJECTS)
-nntp2sql_DEPENDENCIES =
-nntp2sql_LINK = $(CCLD) $(nntp2sql_CFLAGS) $(CFLAGS) \
-	$(nntp2sql_LDFLAGS) $(LDFLAGS) -o $@
 AM_V_P = $(am__v_P_@AM_V@)
 am__v_P_ = $(am__v_P_@AM_DEFAULT_V@)
 am__v_P_0 = false
@@ -156,34 +123,8 @@ AM_V_at = $(am__v_at_@AM_V@)
 am__v_at_ = $(am__v_at_@AM_DEFAULT_V@)
 am__v_at_0 = @
 am__v_at_1 = 
-DEFAULT_INCLUDES = -I.@am__isrc@
-depcomp = $(SHELL) $(top_srcdir)/build-aux/depcomp
-am__maybe_remake_depfiles = depfiles
-am__depfiles_remade = ./$(DEPDIR)/nntp2sql-main.Po \
-	gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Po \
-	gui/$(DEPDIR)/isotope_viewer-viewer.Po \
-	src/$(DEPDIR)/nntp2sql-export_html.Po
-am__mv = mv -f
-AM_V_lt = $(am__v_lt_@AM_V@)
-am__v_lt_ = $(am__v_lt_@AM_DEFAULT_V@)
-am__v_lt_0 = --silent
-am__v_lt_1 = 
-COMPILE = $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) \
-	$(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS)
-AM_V_CC = $(am__v_CC_@AM_V@)
-am__v_CC_ = $(am__v_CC_@AM_DEFAULT_V@)
-am__v_CC_0 = @echo "  CC      " $@;
-am__v_CC_1 = 
-CCLD = $(CC)
-LINK = $(CCLD) $(AM_CFLAGS) $(CFLAGS) $(AM_LDFLAGS) $(LDFLAGS) -o $@
-AM_V_CCLD = $(am__v_CCLD_@AM_V@)
-am__v_CCLD_ = $(am__v_CCLD_@AM_DEFAULT_V@)
-am__v_CCLD_0 = @echo "  CCLD    " $@;
-am__v_CCLD_1 = 
-SOURCES = $(hydrogen_group_viewer_SOURCES) $(isotope_viewer_SOURCES) \
-	$(nntp2sql_SOURCES)
-DIST_SOURCES = $(hydrogen_group_viewer_SOURCES) \
-	$(isotope_viewer_SOURCES) $(nntp2sql_SOURCES)
+SOURCES =
+DIST_SOURCES =
 RECURSIVE_TARGETS = all-recursive check-recursive cscopelist-recursive \
 	ctags-recursive dvi-recursive html-recursive info-recursive \
 	install-data-recursive install-dvi-recursive \
@@ -224,6 +165,13 @@ am__uninstall_files_from_dir = { \
        $(am__cd) "$$dir" && echo $$files | $(am__xargs_n) 40 $(am__rm_f); }; \
   }
 man1dir = $(mandir)/man1
+am__installdirs = "$(DESTDIR)$(man1dir)" "$(DESTDIR)$(desktopdir)" \
+	"$(DESTDIR)$(icon128dir)" "$(DESTDIR)$(icon16dir)" \
+	"$(DESTDIR)$(icon22dir)" "$(DESTDIR)$(icon24dir)" \
+	"$(DESTDIR)$(icon256dir)" "$(DESTDIR)$(icon32dir)" \
+	"$(DESTDIR)$(icon48dir)" "$(DESTDIR)$(icon512dir)" \
+	"$(DESTDIR)$(icon64dir)" "$(DESTDIR)$(iconsvgdir)" \
+	"$(DESTDIR)$(pkgdatadir)"
 NROFF = nroff
 MANS = $(man_MANS)
 am__dist_desktop_DATA_DIST = icons/isotope-viewer.desktop \
@@ -296,7 +244,6 @@ am__DIST_COMMON = $(srcdir)/Makefile.in $(srcdir)/config.h.in \
 	$(top_srcdir)/build-aux/compile \
 	$(top_srcdir)/build-aux/config.guess \
 	$(top_srcdir)/build-aux/config.sub \
-	$(top_srcdir)/build-aux/depcomp \
 	$(top_srcdir)/build-aux/install-sh \
 	$(top_srcdir)/build-aux/missing README build-aux/compile \
 	build-aux/config.guess build-aux/config.sub build-aux/depcomp \
@@ -404,6 +351,8 @@ SQLITE3_CFLAGS = @SQLITE3_CFLAGS@
 SQLITE3_LIBS = @SQLITE3_LIBS@
 STATIC_LDFLAGS = @STATIC_LDFLAGS@
 STRIP = @STRIP@
+TETRA_NCURSES_CFLAGS = @TETRA_NCURSES_CFLAGS@
+TETRA_NCURSES_LIBS = @TETRA_NCURSES_LIBS@
 VERSION = @VERSION@
 WINDRES = @WINDRES@
 ZLIB_CFLAGS = @ZLIB_CFLAGS@
@@ -461,31 +410,7 @@ target_alias = @target_alias@
 top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
-SUBDIRS = .
-nntp2sql_SOURCES = main.c src/export_html.c
-nntp2sql_LDADD = @OPENSSL_LIBS@ @ZLIB_LIBS@ @SQLITE3_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@
-nntp2sql_CFLAGS = @OPENSSL_CFLAGS@ @ZLIB_CFLAGS@ @SQLITE3_CFLAGS@ @MYSQL_CFLAGS@
-nntp2sql_LDFLAGS = @STATIC_LDFLAGS@
-
-# Ensure headers in src/ are found
-AM_CPPFLAGS = -Isrc
-isotope_viewer_SOURCES = gui/viewer.c
-isotope_viewer_LDADD = @SQLITE3_LIBS@ @GTK_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@ -lz $(ISOTOPE_ICON_OBJ)
-isotope_viewer_LDFLAGS = $(GUI_EXTRA_LINK) @STATIC_LDFLAGS@
-isotope_viewer_CFLAGS = @SQLITE3_CFLAGS@ @GTK_CFLAGS@ @MYSQL_CFLAGS@ -DICON_INSTALL_DIR='"$(datadir)/icons"'
-hydrogen_group_viewer_SOURCES = gui/group_viewer.c
-hydrogen_group_viewer_LDADD = @SQLITE3_LIBS@ @GTK_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@ $(HYDROGEN_ICON_OBJ)
-hydrogen_group_viewer_LDFLAGS = $(GUI_EXTRA_LINK) @STATIC_LDFLAGS@
-hydrogen_group_viewer_CFLAGS = @SQLITE3_CFLAGS@ @GTK_CFLAGS@ @MYSQL_CFLAGS@ -DICON_INSTALL_DIR='"$(datadir)/icons"'
-
-# ---- application icons ------------------------------------------------------------------------------
-# Each GUI program has its own icon, named like the program.
-# macOS: the Dock icon is set at run time through the Objective-C runtime (see gui/icon.h).
-# Windows: windres compiles icons/<program>.rc into each .exe so Explorer and the taskbar show its icon.
-GUI_EXTRA_LINK = $(am__append_2)
-ISOTOPE_ICON_OBJ = $(am__append_3)
-HYDROGEN_ICON_OBJ = $(am__append_4)
-@HOST_WINDOWS_TRUE@CLEANFILES = icons/isotope-viewer_rc.o icons/hydrogen-group-viewer_rc.o
+SUBDIRS = bin .
 
 # Linux / BSD: icon theme files and desktop entries (also installed elsewhere; harmless and used by packagers).
 @BUILD_VIEWER_TRUE@icon16dir = $(datadir)/icons/hicolor/16x16/apps
@@ -512,13 +437,26 @@ HYDROGEN_ICON_OBJ = $(am__append_4)
 @BUILD_VIEWER_TRUE@dist_desktop_DATA = icons/isotope-viewer.desktop icons/hydrogen-group-viewer.desktop
 # .icns (macOS app bundles) and .ico (Windows) for packagers.
 @BUILD_VIEWER_TRUE@dist_pkgdata_DATA = icons/isotope-viewer.icns icons/isotope-viewer.ico icons/hydrogen-group-viewer.icns icons/hydrogen-group-viewer.ico
-man_MANS = man/nntp2sql.1 $(am__append_5)
-EXTRA_DIST = README README.md configure.ac man/nntp2sql.1 man/isotope-viewer.1 man/hydrogen-group-viewer.1 src/export_html.c src/db.h gui/viewer.c gui/group_viewer.c gui/catalog.h gui/transfer.h gui/yenc.h gui/article.h gui/icon.h icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc
+man_MANS = man/nntp2sql.1 $(am__append_1) $(am__append_2)
+EXTRA_DIST = \
+	README README.md configure.ac bin/Makefile.am main.c tetra.c \
+	man/nntp2sql.1 man/tetra.1 man/isotope-viewer.1 man/hydrogen-group-viewer.1 \
+	src/export_html.c src/export_html.h src/progress.c src/progress.h src/db.h \
+	src/downloader/bootstrap.inc src/downloader/database.inc src/downloader/articles.inc \
+	src/downloader/work_queue.inc src/downloader/progress_helpers.inc src/downloader/workers.inc \
+	src/downloader/settings.inc src/downloader/date_search.inc src/downloader/cli_support.inc \
+	src/downloader/main.inc src/downloader/main_options.inc src/downloader/main_setup.inc \
+	src/downloader/main_download.inc \
+	src/tetra/profile.inc src/tetra/interface.inc src/tetra/backend.inc src/tetra/application.inc \
+	gui/viewer.c gui/viewer_parts/core.inc gui/viewer_parts/catalog.inc gui/viewer_parts/loading.inc \
+	gui/viewer_parts/article_windows.inc gui/viewer_parts/download_manager.inc \
+	gui/viewer_parts/article_reader.inc gui/viewer_parts/application.inc \
+	gui/group_viewer.c gui/catalog.h gui/transfer.h gui/yenc.h gui/article.h gui/icon.h \
+	icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc
 all: config.h
 	$(MAKE) $(AM_MAKEFLAGS) all-recursive
 
 .SUFFIXES:
-.SUFFIXES: .c .o .obj
 am--refresh: Makefile
 	@:
 $(srcdir)/Makefile.in:  $(srcdir)/Makefile.am  $(am__configure_deps)
@@ -567,169 +505,6 @@ $(srcdir)/config.h.in:  $(am__configure_deps)
 
 distclean-hdr:
 	-rm -f config.h stamp-h1
-install-binPROGRAMS: $(bin_PROGRAMS)
-	@$(NORMAL_INSTALL)
-	@list='$(bin_PROGRAMS)'; test -n "$(bindir)" || list=; \
-	if test -n "$$list"; then \
-	  echo " $(MKDIR_P) '$(DESTDIR)$(bindir)'"; \
-	  $(MKDIR_P) "$(DESTDIR)$(bindir)" || exit 1; \
-	fi; \
-	for p in $$list; do echo "$$p $$p"; done | \
-	sed 's/$(EXEEXT)$$//' | \
-	while read p p1; do if test -f $$p \
-	  ; then echo "$$p"; echo "$$p"; else :; fi; \
-	done | \
-	sed -e 'p;s,.*/,,;n;h' \
-	    -e 's|.*|.|' \
-	    -e 'p;x;s,.*/,,;s/$(EXEEXT)$$//;$(transform);s/$$/$(EXEEXT)/' | \
-	sed 'N;N;N;s,\n, ,g' | \
-	$(AWK) 'BEGIN { files["."] = ""; dirs["."] = 1 } \
-	  { d=$$3; if (dirs[d] != 1) { print "d", d; dirs[d] = 1 } \
-	    if ($$2 == $$4) files[d] = files[d] " " $$1; \
-	    else { print "f", $$3 "/" $$4, $$1; } } \
-	  END { for (d in files) print "f", d, files[d] }' | \
-	while read type dir files; do \
-	    if test "$$dir" = .; then dir=; else dir=/$$dir; fi; \
-	    test -z "$$files" || { \
-	      echo " $(INSTALL_PROGRAM_ENV) $(INSTALL_PROGRAM) $$files '$(DESTDIR)$(bindir)$$dir'"; \
-	      $(INSTALL_PROGRAM_ENV) $(INSTALL_PROGRAM) $$files "$(DESTDIR)$(bindir)$$dir" || exit $$?; \
-	    } \
-	; done
-
-uninstall-binPROGRAMS:
-	@$(NORMAL_UNINSTALL)
-	@list='$(bin_PROGRAMS)'; test -n "$(bindir)" || list=; \
-	files=`for p in $$list; do echo "$$p"; done | \
-	  sed -e 'h;s,^.*/,,;s/$(EXEEXT)$$//;$(transform)' \
-	      -e 's/$$/$(EXEEXT)/' \
-	`; \
-	test -n "$$list" || exit 0; \
-	echo " ( cd '$(DESTDIR)$(bindir)' && rm -f" $$files ")"; \
-	cd "$(DESTDIR)$(bindir)" && $(am__rm_f) $$files
-
-clean-binPROGRAMS:
-	-$(am__rm_f) $(bin_PROGRAMS)
-gui/$(am__dirstamp):
-	@$(MKDIR_P) gui
-	@: >>gui/$(am__dirstamp)
-gui/$(DEPDIR)/$(am__dirstamp):
-	@$(MKDIR_P) gui/$(DEPDIR)
-	@: >>gui/$(DEPDIR)/$(am__dirstamp)
-gui/hydrogen_group_viewer-group_viewer.$(OBJEXT): gui/$(am__dirstamp) \
-	gui/$(DEPDIR)/$(am__dirstamp)
-
-hydrogen-group-viewer$(EXEEXT): $(hydrogen_group_viewer_OBJECTS) $(hydrogen_group_viewer_DEPENDENCIES) $(EXTRA_hydrogen_group_viewer_DEPENDENCIES) 
-	@rm -f hydrogen-group-viewer$(EXEEXT)
-	$(AM_V_CCLD)$(hydrogen_group_viewer_LINK) $(hydrogen_group_viewer_OBJECTS) $(hydrogen_group_viewer_LDADD) $(LIBS)
-gui/isotope_viewer-viewer.$(OBJEXT): gui/$(am__dirstamp) \
-	gui/$(DEPDIR)/$(am__dirstamp)
-
-isotope-viewer$(EXEEXT): $(isotope_viewer_OBJECTS) $(isotope_viewer_DEPENDENCIES) $(EXTRA_isotope_viewer_DEPENDENCIES) 
-	@rm -f isotope-viewer$(EXEEXT)
-	$(AM_V_CCLD)$(isotope_viewer_LINK) $(isotope_viewer_OBJECTS) $(isotope_viewer_LDADD) $(LIBS)
-src/$(am__dirstamp):
-	@$(MKDIR_P) src
-	@: >>src/$(am__dirstamp)
-src/$(DEPDIR)/$(am__dirstamp):
-	@$(MKDIR_P) src/$(DEPDIR)
-	@: >>src/$(DEPDIR)/$(am__dirstamp)
-src/nntp2sql-export_html.$(OBJEXT): src/$(am__dirstamp) \
-	src/$(DEPDIR)/$(am__dirstamp)
-
-nntp2sql$(EXEEXT): $(nntp2sql_OBJECTS) $(nntp2sql_DEPENDENCIES) $(EXTRA_nntp2sql_DEPENDENCIES) 
-	@rm -f nntp2sql$(EXEEXT)
-	$(AM_V_CCLD)$(nntp2sql_LINK) $(nntp2sql_OBJECTS) $(nntp2sql_LDADD) $(LIBS)
-
-mostlyclean-compile:
-	-rm -f *.$(OBJEXT)
-	-rm -f gui/*.$(OBJEXT)
-	-rm -f src/*.$(OBJEXT)
-
-distclean-compile:
-	-rm -f *.tab.c
-
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/nntp2sql-main.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@gui/$(DEPDIR)/isotope_viewer-viewer.Po@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@src/$(DEPDIR)/nntp2sql-export_html.Po@am__quote@ # am--include-marker
-
-$(am__depfiles_remade):
-	@$(MKDIR_P) $(@D)
-	@: >>$@
-
-am--depfiles: $(am__depfiles_remade)
-
-.c.o:
-@am__fastdepCC_TRUE@	$(AM_V_CC)depbase=`echo $@ | sed 's|[^/]*$$|$(DEPDIR)/&|;s|\.o$$||'`;\
-@am__fastdepCC_TRUE@	$(COMPILE) -MT $@ -MD -MP -MF $$depbase.Tpo -c -o $@ $< &&\
-@am__fastdepCC_TRUE@	$(am__mv) $$depbase.Tpo $$depbase.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='$<' object='$@' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(COMPILE) -c -o $@ $<
-
-.c.obj:
-@am__fastdepCC_TRUE@	$(AM_V_CC)depbase=`echo $@ | sed 's|[^/]*$$|$(DEPDIR)/&|;s|\.obj$$||'`;\
-@am__fastdepCC_TRUE@	$(COMPILE) -MT $@ -MD -MP -MF $$depbase.Tpo -c -o $@ `$(CYGPATH_W) '$<'` &&\
-@am__fastdepCC_TRUE@	$(am__mv) $$depbase.Tpo $$depbase.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='$<' object='$@' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(COMPILE) -c -o $@ `$(CYGPATH_W) '$<'`
-
-gui/hydrogen_group_viewer-group_viewer.o: gui/group_viewer.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(hydrogen_group_viewer_CFLAGS) $(CFLAGS) -MT gui/hydrogen_group_viewer-group_viewer.o -MD -MP -MF gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Tpo -c -o gui/hydrogen_group_viewer-group_viewer.o `test -f 'gui/group_viewer.c' || echo '$(srcdir)/'`gui/group_viewer.c
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Tpo gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='gui/group_viewer.c' object='gui/hydrogen_group_viewer-group_viewer.o' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(hydrogen_group_viewer_CFLAGS) $(CFLAGS) -c -o gui/hydrogen_group_viewer-group_viewer.o `test -f 'gui/group_viewer.c' || echo '$(srcdir)/'`gui/group_viewer.c
-
-gui/hydrogen_group_viewer-group_viewer.obj: gui/group_viewer.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(hydrogen_group_viewer_CFLAGS) $(CFLAGS) -MT gui/hydrogen_group_viewer-group_viewer.obj -MD -MP -MF gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Tpo -c -o gui/hydrogen_group_viewer-group_viewer.obj `if test -f 'gui/group_viewer.c'; then $(CYGPATH_W) 'gui/group_viewer.c'; else $(CYGPATH_W) '$(srcdir)/gui/group_viewer.c'; fi`
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Tpo gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='gui/group_viewer.c' object='gui/hydrogen_group_viewer-group_viewer.obj' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(hydrogen_group_viewer_CFLAGS) $(CFLAGS) -c -o gui/hydrogen_group_viewer-group_viewer.obj `if test -f 'gui/group_viewer.c'; then $(CYGPATH_W) 'gui/group_viewer.c'; else $(CYGPATH_W) '$(srcdir)/gui/group_viewer.c'; fi`
-
-gui/isotope_viewer-viewer.o: gui/viewer.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(isotope_viewer_CFLAGS) $(CFLAGS) -MT gui/isotope_viewer-viewer.o -MD -MP -MF gui/$(DEPDIR)/isotope_viewer-viewer.Tpo -c -o gui/isotope_viewer-viewer.o `test -f 'gui/viewer.c' || echo '$(srcdir)/'`gui/viewer.c
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) gui/$(DEPDIR)/isotope_viewer-viewer.Tpo gui/$(DEPDIR)/isotope_viewer-viewer.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='gui/viewer.c' object='gui/isotope_viewer-viewer.o' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(isotope_viewer_CFLAGS) $(CFLAGS) -c -o gui/isotope_viewer-viewer.o `test -f 'gui/viewer.c' || echo '$(srcdir)/'`gui/viewer.c
-
-gui/isotope_viewer-viewer.obj: gui/viewer.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(isotope_viewer_CFLAGS) $(CFLAGS) -MT gui/isotope_viewer-viewer.obj -MD -MP -MF gui/$(DEPDIR)/isotope_viewer-viewer.Tpo -c -o gui/isotope_viewer-viewer.obj `if test -f 'gui/viewer.c'; then $(CYGPATH_W) 'gui/viewer.c'; else $(CYGPATH_W) '$(srcdir)/gui/viewer.c'; fi`
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) gui/$(DEPDIR)/isotope_viewer-viewer.Tpo gui/$(DEPDIR)/isotope_viewer-viewer.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='gui/viewer.c' object='gui/isotope_viewer-viewer.obj' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(isotope_viewer_CFLAGS) $(CFLAGS) -c -o gui/isotope_viewer-viewer.obj `if test -f 'gui/viewer.c'; then $(CYGPATH_W) 'gui/viewer.c'; else $(CYGPATH_W) '$(srcdir)/gui/viewer.c'; fi`
-
-nntp2sql-main.o: main.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -MT nntp2sql-main.o -MD -MP -MF $(DEPDIR)/nntp2sql-main.Tpo -c -o nntp2sql-main.o `test -f 'main.c' || echo '$(srcdir)/'`main.c
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/nntp2sql-main.Tpo $(DEPDIR)/nntp2sql-main.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='main.c' object='nntp2sql-main.o' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -c -o nntp2sql-main.o `test -f 'main.c' || echo '$(srcdir)/'`main.c
-
-nntp2sql-main.obj: main.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -MT nntp2sql-main.obj -MD -MP -MF $(DEPDIR)/nntp2sql-main.Tpo -c -o nntp2sql-main.obj `if test -f 'main.c'; then $(CYGPATH_W) 'main.c'; else $(CYGPATH_W) '$(srcdir)/main.c'; fi`
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/nntp2sql-main.Tpo $(DEPDIR)/nntp2sql-main.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='main.c' object='nntp2sql-main.obj' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -c -o nntp2sql-main.obj `if test -f 'main.c'; then $(CYGPATH_W) 'main.c'; else $(CYGPATH_W) '$(srcdir)/main.c'; fi`
-
-src/nntp2sql-export_html.o: src/export_html.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -MT src/nntp2sql-export_html.o -MD -MP -MF src/$(DEPDIR)/nntp2sql-export_html.Tpo -c -o src/nntp2sql-export_html.o `test -f 'src/export_html.c' || echo '$(srcdir)/'`src/export_html.c
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) src/$(DEPDIR)/nntp2sql-export_html.Tpo src/$(DEPDIR)/nntp2sql-export_html.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='src/export_html.c' object='src/nntp2sql-export_html.o' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -c -o src/nntp2sql-export_html.o `test -f 'src/export_html.c' || echo '$(srcdir)/'`src/export_html.c
-
-src/nntp2sql-export_html.obj: src/export_html.c
-@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -MT src/nntp2sql-export_html.obj -MD -MP -MF src/$(DEPDIR)/nntp2sql-export_html.Tpo -c -o src/nntp2sql-export_html.obj `if test -f 'src/export_html.c'; then $(CYGPATH_W) 'src/export_html.c'; else $(CYGPATH_W) '$(srcdir)/src/export_html.c'; fi`
-@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) src/$(DEPDIR)/nntp2sql-export_html.Tpo src/$(DEPDIR)/nntp2sql-export_html.Po
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='src/export_html.c' object='src/nntp2sql-export_html.obj' libtool=no @AMDEPBACKSLASH@
-@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(nntp2sql_CFLAGS) $(CFLAGS) -c -o src/nntp2sql-export_html.obj `if test -f 'src/export_html.c'; then $(CYGPATH_W) 'src/export_html.c'; else $(CYGPATH_W) '$(srcdir)/src/export_html.c'; fi`
 install-man1: $(man_MANS)
 	@$(NORMAL_INSTALL)
 	@list1=''; \
@@ -1337,10 +1112,10 @@ distcleancheck: distclean
 	       exit 1; } >&2
 check-am: all-am
 check: check-recursive
-all-am: Makefile $(PROGRAMS) $(MANS) $(DATA) config.h
+all-am: Makefile $(MANS) $(DATA) config.h
 installdirs: installdirs-recursive
 installdirs-am:
-	for dir in "$(DESTDIR)$(bindir)" "$(DESTDIR)$(man1dir)" "$(DESTDIR)$(desktopdir)" "$(DESTDIR)$(icon128dir)" "$(DESTDIR)$(icon16dir)" "$(DESTDIR)$(icon22dir)" "$(DESTDIR)$(icon24dir)" "$(DESTDIR)$(icon256dir)" "$(DESTDIR)$(icon32dir)" "$(DESTDIR)$(icon48dir)" "$(DESTDIR)$(icon512dir)" "$(DESTDIR)$(icon64dir)" "$(DESTDIR)$(iconsvgdir)" "$(DESTDIR)$(pkgdatadir)"; do \
+	for dir in "$(DESTDIR)$(man1dir)" "$(DESTDIR)$(desktopdir)" "$(DESTDIR)$(icon128dir)" "$(DESTDIR)$(icon16dir)" "$(DESTDIR)$(icon22dir)" "$(DESTDIR)$(icon24dir)" "$(DESTDIR)$(icon256dir)" "$(DESTDIR)$(icon32dir)" "$(DESTDIR)$(icon48dir)" "$(DESTDIR)$(icon512dir)" "$(DESTDIR)$(icon64dir)" "$(DESTDIR)$(iconsvgdir)" "$(DESTDIR)$(pkgdatadir)"; do \
 	  test -z "$$dir" || $(MKDIR_P) "$$dir"; \
 	done
 install: install-recursive
@@ -1365,15 +1140,10 @@ install-strip:
 mostlyclean-generic:
 
 clean-generic:
-	-$(am__rm_f) $(CLEANFILES)
 
 distclean-generic:
 	-$(am__rm_f) $(CONFIG_CLEAN_FILES)
 	-test . = "$(srcdir)" || $(am__rm_f) $(CONFIG_CLEAN_VPATH_FILES)
-	-$(am__rm_f) gui/$(DEPDIR)/$(am__dirstamp)
-	-$(am__rm_f) gui/$(am__dirstamp)
-	-$(am__rm_f) src/$(DEPDIR)/$(am__dirstamp)
-	-$(am__rm_f) src/$(am__dirstamp)
 
 maintainer-clean-generic:
 	@echo "This command is intended for maintainers to use"
@@ -1381,17 +1151,12 @@ maintainer-clean-generic:
 @BUILD_VIEWER_FALSE@install-data-hook:
 clean: clean-recursive
 
-clean-am: clean-binPROGRAMS clean-generic mostlyclean-am
+clean-am: clean-generic mostlyclean-am
 
 distclean: distclean-recursive
 	-rm -f $(am__CONFIG_DISTCLEAN_FILES)
-	-rm -f ./$(DEPDIR)/nntp2sql-main.Po
-	-rm -f gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Po
-	-rm -f gui/$(DEPDIR)/isotope_viewer-viewer.Po
-	-rm -f src/$(DEPDIR)/nntp2sql-export_html.Po
 	-rm -f Makefile
-distclean-am: clean-am distclean-compile distclean-generic \
-	distclean-hdr distclean-tags
+distclean-am: clean-am distclean-generic distclean-hdr distclean-tags
 
 dvi: dvi-recursive
 
@@ -1417,7 +1182,7 @@ install-dvi: install-dvi-recursive
 
 install-dvi-am:
 
-install-exec-am: install-binPROGRAMS
+install-exec-am:
 
 install-html: install-html-recursive
 
@@ -1442,16 +1207,12 @@ installcheck-am:
 maintainer-clean: maintainer-clean-recursive
 	-rm -f $(am__CONFIG_DISTCLEAN_FILES)
 	-rm -rf $(top_srcdir)/autom4te.cache
-	-rm -f ./$(DEPDIR)/nntp2sql-main.Po
-	-rm -f gui/$(DEPDIR)/hydrogen_group_viewer-group_viewer.Po
-	-rm -f gui/$(DEPDIR)/isotope_viewer-viewer.Po
-	-rm -f src/$(DEPDIR)/nntp2sql-export_html.Po
 	-rm -f Makefile
 maintainer-clean-am: distclean-am maintainer-clean-generic
 
 mostlyclean: mostlyclean-recursive
 
-mostlyclean-am: mostlyclean-compile mostlyclean-generic
+mostlyclean-am: mostlyclean-generic
 
 pdf: pdf-recursive
 
@@ -1461,13 +1222,13 @@ ps: ps-recursive
 
 ps-am:
 
-uninstall-am: uninstall-binPROGRAMS uninstall-dist_desktopDATA \
-	uninstall-dist_icon128DATA uninstall-dist_icon16DATA \
-	uninstall-dist_icon22DATA uninstall-dist_icon24DATA \
-	uninstall-dist_icon256DATA uninstall-dist_icon32DATA \
-	uninstall-dist_icon48DATA uninstall-dist_icon512DATA \
-	uninstall-dist_icon64DATA uninstall-dist_iconsvgDATA \
-	uninstall-dist_pkgdataDATA uninstall-man
+uninstall-am: uninstall-dist_desktopDATA uninstall-dist_icon128DATA \
+	uninstall-dist_icon16DATA uninstall-dist_icon22DATA \
+	uninstall-dist_icon24DATA uninstall-dist_icon256DATA \
+	uninstall-dist_icon32DATA uninstall-dist_icon48DATA \
+	uninstall-dist_icon512DATA uninstall-dist_icon64DATA \
+	uninstall-dist_iconsvgDATA uninstall-dist_pkgdataDATA \
+	uninstall-man
 
 uninstall-man: uninstall-man1
 
@@ -1475,15 +1236,14 @@ uninstall-man: uninstall-man1
 	install-strip
 
 .PHONY: $(am__recursive_targets) CTAGS GTAGS TAGS all all-am \
-	am--depfiles am--refresh check check-am clean \
-	clean-binPROGRAMS clean-cscope clean-generic cscope \
-	cscopelist-am ctags ctags-am dist dist-all dist-bzip2 \
+	am--refresh check check-am clean clean-cscope clean-generic \
+	cscope cscopelist-am ctags ctags-am dist dist-all dist-bzip2 \
 	dist-bzip3 dist-gzip dist-lzip dist-shar dist-tarZ dist-xz \
-	dist-zip dist-zstd distcheck distclean distclean-compile \
-	distclean-generic distclean-hdr distclean-tags distcleancheck \
-	distdir distuninstallcheck dvi dvi-am html html-am info \
-	info-am install install-am install-binPROGRAMS install-data \
-	install-data-am install-data-hook install-dist_desktopDATA \
+	dist-zip dist-zstd distcheck distclean distclean-generic \
+	distclean-hdr distclean-tags distcleancheck distdir \
+	distuninstallcheck dvi dvi-am html html-am info info-am \
+	install install-am install-data install-data-am \
+	install-data-hook install-dist_desktopDATA \
 	install-dist_icon128DATA install-dist_icon16DATA \
 	install-dist_icon22DATA install-dist_icon24DATA \
 	install-dist_icon256DATA install-dist_icon32DATA \
@@ -1495,9 +1255,8 @@ uninstall-man: uninstall-man1
 	install-pdf install-pdf-am install-ps install-ps-am \
 	install-strip installcheck installcheck-am installdirs \
 	installdirs-am maintainer-clean maintainer-clean-generic \
-	mostlyclean mostlyclean-compile mostlyclean-generic pdf pdf-am \
-	ps ps-am tags tags-am uninstall uninstall-am \
-	uninstall-binPROGRAMS uninstall-dist_desktopDATA \
+	mostlyclean mostlyclean-generic pdf pdf-am ps ps-am tags \
+	tags-am uninstall uninstall-am uninstall-dist_desktopDATA \
 	uninstall-dist_icon128DATA uninstall-dist_icon16DATA \
 	uninstall-dist_icon22DATA uninstall-dist_icon24DATA \
 	uninstall-dist_icon256DATA uninstall-dist_icon32DATA \
@@ -1507,10 +1266,6 @@ uninstall-man: uninstall-man1
 
 .PRECIOUS: Makefile
 
-@HOST_WINDOWS_TRUE@icons/isotope-viewer_rc.o: icons/isotope-viewer.rc icons/isotope-viewer.ico
-@HOST_WINDOWS_TRUE@	$(WINDRES) -I $(srcdir)/icons $(srcdir)/icons/isotope-viewer.rc -o $@
-@HOST_WINDOWS_TRUE@icons/hydrogen-group-viewer_rc.o: icons/hydrogen-group-viewer.rc icons/hydrogen-group-viewer.ico
-@HOST_WINDOWS_TRUE@	$(WINDRES) -I $(srcdir)/icons $(srcdir)/icons/hydrogen-group-viewer.rc -o $@
 @BUILD_VIEWER_TRUE@install-data-hook:
 @BUILD_VIEWER_TRUE@	-@if test -z "$(DESTDIR)"; then gtk4-update-icon-cache -q -t -f $(datadir)/icons/hicolor 2>/dev/null || gtk-update-icon-cache -q -t -f $(datadir)/icons/hicolor 2>/dev/null || true; fi
 

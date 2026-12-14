@@ -90,6 +90,8 @@ class Server(socketserver.ThreadingTCPServer):
         self.attempts = collections.Counter()
         self.auth_attempts = 0
         self.active = self.peak = 0
+        self.file_active = collections.Counter()
+        self.file_peak = collections.Counter()
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -121,11 +123,16 @@ class Handler(socketserver.StreamRequestHandler):
                     continue
                 argument = command.split()[1]
                 part = int(argument[1:].split('@')[0]) if argument.startswith('<') else int(argument)
+                file_number = (part - 1) // server.total + 1 if server.mode == 'parallel_files' else 0
                 with server.lock:
                     server.attempts[part] += 1
                     attempt = server.attempts[part]
                     server.active += 1
                     server.peak = max(server.peak, server.active)
+                    if file_number:
+                        server.file_active[file_number] += 1
+                        server.file_peak[file_number] = max(server.file_peak[file_number],
+                                                             server.file_active[file_number])
                 try:
                     time.sleep(0.2 if server.mode == 'parallel_files' else 0.1 if server.mode == 'cancel' else 0.04)
                     if server.mode == 'missing' and part == 2:
@@ -152,6 +159,8 @@ class Handler(socketserver.StreamRequestHandler):
                 finally:
                     with server.lock:
                         server.active -= 1
+                        if file_number:
+                            server.file_active[file_number] -= 1
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -470,6 +479,28 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(len(list(destination.glob('file-*.bin'))), file_count)
             self.assertTrue(all((destination / f'file-{i}.bin').read_bytes() == DATA
                                 for i in range(1, file_count + 1)))
+
+    def test_queue_prioritizes_top_files_when_assigning_workers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            db, destination = root / 'priority.db', root / 'out'
+            database_many_multipart(db, 4, 4)
+            destination.mkdir()
+            with Server(4, 'parallel_files') as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = subprocess.run(
+                        [DRIVER, 'queue-download', str(db), str(destination), '127.0.0.1',
+                         str(server.server_address[1]), '2', '8'],
+                        capture_output=True, text=True, timeout=30
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('QUEUE_OK 4/4', result.stdout)
+            self.assertEqual([server.file_peak[i] for i in range(1, 5)], [4, 4, 4, 4])
 
     def test_small_medium_and_large_queues_process_partial_files(self):
         for file_count, workers in ((2, 8), (10, 12), (120, 60)):

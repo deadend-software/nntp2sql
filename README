@@ -1,18 +1,20 @@
-nntp2sql (beta 0.7) - download Usenet (NNTP) article headers into a SQL database
+nntp2sql (0.78beta) - download Usenet (NNTP) article headers into a SQL database
 
 Programs:
   nntp2sql               command-line downloader (SQLite, MySQL/MariaDB, PostgreSQL)
-  isotope-viewer beta .3 GTK4 browser: articles, yEnc files, streaming progress, filters, concurrent downloads
-  hydrogen-group-viewer beta .2  GTK4 browser for the groups table
+  tetra                  ncurses configuration and launch frontend for nntp2sql
+  isotope-viewer        GTK4 browser: articles, yEnc files, streaming progress, filters, concurrent downloads
+  hydrogen-group-viewer GTK4 browser for the groups table
 
 Isotope streams headers as a database is read and has a Stop loading control. Its search supports ANDed
 terms, exclusions (-term), filename-only terms (file:term), and an optional likely-spam filter. See
 README.md and the man pages for all features, command-line options, and known limitations.
 
 Version commands:
-  ./nntp2sql --version
-  ./isotope-viewer --version
-  ./hydrogen-group-viewer --version
+  ./bin/nntp2sql --version
+  ./bin/tetra --version
+  ./bin/isotope-viewer --version
+  ./bin/hydrogen-group-viewer --version
 
 Build:
   autoreconf -fi
@@ -21,17 +23,29 @@ Build:
   make
   sudo make install
 
+Executables are built in bin/ under the build directory (or repository/bin for an in-tree build).
+
+Performance profiles and optimization tips for local MySQL, LAN, and WAN use are documented in README.md
+and in the nntp2sql(1) man page. These are starting points, not throughput guarantees.
+
+The live progress display can be selected with `--progress-mode adaptive|compact|detailed|off`;
+the same setting is available in saved configuration files and Tetra.
+
 Run:
-  ./nntp2sql                 (no arguments: prints the complete option reference)
-  ./nntp2sql --host news.example.com --ssl --user me --pass secret \
+  ./bin/nntp2sql                 (no arguments: prints the complete option reference)
+  ./bin/nntp2sql --host news.example.com --ssl --user me --pass secret \
       --db-type sqlite --db-name news.db --init-db --group alt.test --limit 5000 --headers-only
-  ./nntp2sql --host news.example.com --ssl --db-type mysql --db-name news0 \
+  ./bin/nntp2sql --group alt.test --read-article 12345 --read-body \
+      --output-format json --output article.json
+  ./bin/nntp2sql --host news.example.com --ssl --db-type mysql --db-name news0 \
       --group alt.test --since 10152026
-  ./isotope-viewer
-  ./hydrogen-group-viewer
+  ./bin/tetra
+  ./bin/isotope-viewer
+  ./bin/hydrogen-group-viewer
 
 Docs:
   README.md                      features, saved configuration, schema, known issues
   man nntp2sql
+  man tetra
   man isotope-viewer
   man hydrogen-group-viewer

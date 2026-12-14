@@ -1,47 +1,4 @@
-SUBDIRS = .
-
-bin_PROGRAMS = nntp2sql
-if BUILD_VIEWER
-bin_PROGRAMS += isotope-viewer hydrogen-group-viewer
-endif
-
-nntp2sql_SOURCES = main.c src/export_html.c
-nntp2sql_LDADD = @OPENSSL_LIBS@ @ZLIB_LIBS@ @SQLITE3_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@
-nntp2sql_CFLAGS = @OPENSSL_CFLAGS@ @ZLIB_CFLAGS@ @SQLITE3_CFLAGS@ @MYSQL_CFLAGS@
-nntp2sql_LDFLAGS = @STATIC_LDFLAGS@
-
-# Ensure headers in src/ are found
-AM_CPPFLAGS = -Isrc
-
-isotope_viewer_SOURCES = gui/viewer.c
-isotope_viewer_LDADD = @SQLITE3_LIBS@ @GTK_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@ -lz $(ISOTOPE_ICON_OBJ)
-isotope_viewer_LDFLAGS = $(GUI_EXTRA_LINK) @STATIC_LDFLAGS@
-isotope_viewer_CFLAGS = @SQLITE3_CFLAGS@ @GTK_CFLAGS@ @MYSQL_CFLAGS@ -DICON_INSTALL_DIR='"$(datadir)/icons"'
-
-hydrogen_group_viewer_SOURCES = gui/group_viewer.c
-hydrogen_group_viewer_LDADD = @SQLITE3_LIBS@ @GTK_LIBS@ @MYSQL_LIBS@ @PQ_LIBS@ $(HYDROGEN_ICON_OBJ)
-hydrogen_group_viewer_LDFLAGS = $(GUI_EXTRA_LINK) @STATIC_LDFLAGS@
-hydrogen_group_viewer_CFLAGS = @SQLITE3_CFLAGS@ @GTK_CFLAGS@ @MYSQL_CFLAGS@ -DICON_INSTALL_DIR='"$(datadir)/icons"'
-
-# ---- application icons ------------------------------------------------------------------------------
-# Each GUI program has its own icon, named like the program.
-# macOS: the Dock icon is set at run time through the Objective-C runtime (see gui/icon.h).
-# Windows: windres compiles icons/<program>.rc into each .exe so Explorer and the taskbar show its icon.
-GUI_EXTRA_LINK =
-ISOTOPE_ICON_OBJ =
-HYDROGEN_ICON_OBJ =
-if HOST_DARWIN
-GUI_EXTRA_LINK += -framework AppKit -lobjc
-endif
-if HOST_WINDOWS
-ISOTOPE_ICON_OBJ += icons/isotope-viewer_rc.o
-HYDROGEN_ICON_OBJ += icons/hydrogen-group-viewer_rc.o
-icons/isotope-viewer_rc.o: icons/isotope-viewer.rc icons/isotope-viewer.ico
-	$(WINDRES) -I $(srcdir)/icons $(srcdir)/icons/isotope-viewer.rc -o $@
-icons/hydrogen-group-viewer_rc.o: icons/hydrogen-group-viewer.rc icons/hydrogen-group-viewer.ico
-	$(WINDRES) -I $(srcdir)/icons $(srcdir)/icons/hydrogen-group-viewer.rc -o $@
-CLEANFILES = icons/isotope-viewer_rc.o icons/hydrogen-group-viewer_rc.o
-endif
+SUBDIRS = bin .
 
 # Linux / BSD: icon theme files and desktop entries (also installed elsewhere; harmless and used by packagers).
 if BUILD_VIEWER
@@ -77,4 +34,21 @@ man_MANS = man/nntp2sql.1
 if BUILD_VIEWER
 man_MANS += man/isotope-viewer.1 man/hydrogen-group-viewer.1
 endif
-EXTRA_DIST = README README.md configure.ac man/nntp2sql.1 man/isotope-viewer.1 man/hydrogen-group-viewer.1 src/export_html.c src/db.h gui/viewer.c gui/group_viewer.c gui/catalog.h gui/transfer.h gui/yenc.h gui/article.h gui/icon.h icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc
+if BUILD_TETRA
+man_MANS += man/tetra.1
+endif
+EXTRA_DIST = \
+	README README.md configure.ac bin/Makefile.am main.c tetra.c \
+	man/nntp2sql.1 man/tetra.1 man/isotope-viewer.1 man/hydrogen-group-viewer.1 \
+	src/export_html.c src/export_html.h src/progress.c src/progress.h src/db.h \
+	src/downloader/bootstrap.inc src/downloader/database.inc src/downloader/articles.inc \
+	src/downloader/work_queue.inc src/downloader/progress_helpers.inc src/downloader/workers.inc \
+	src/downloader/settings.inc src/downloader/date_search.inc src/downloader/cli_support.inc \
+	src/downloader/main.inc src/downloader/main_options.inc src/downloader/main_setup.inc \
+	src/downloader/main_download.inc \
+	src/tetra/profile.inc src/tetra/interface.inc src/tetra/backend.inc src/tetra/application.inc \
+	gui/viewer.c gui/viewer_parts/core.inc gui/viewer_parts/catalog.inc gui/viewer_parts/loading.inc \
+	gui/viewer_parts/article_windows.inc gui/viewer_parts/download_manager.inc \
+	gui/viewer_parts/article_reader.inc gui/viewer_parts/application.inc \
+	gui/group_viewer.c gui/catalog.h gui/transfer.h gui/yenc.h gui/article.h gui/icon.h \
+	icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc

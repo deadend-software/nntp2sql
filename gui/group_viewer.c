@@ -3,11 +3,17 @@
  * (news0, news1, ...) automatically, and starts with default connection strings for a
  * stock local install of each backend. Populate the groups table with
  * `nntp2sql --list-groups`. */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 #include <gtk/gtk.h>
 #include "catalog.h"
 #include "icon.h"
 
-#define HYDROGEN_VERSION "beta .2"
+#ifndef PACKAGE_VERSION
+#define PACKAGE_VERSION "0.78beta"
+#endif
+#define HYDROGEN_VERSION PACKAGE_VERSION
 
 #define GROUP_TYPE_ROW (group_row_get_type())
 G_DECLARE_FINAL_TYPE(GroupRow, group_row, GROUP, ROW, GObject)
@@ -495,7 +501,7 @@ int main(int argc, char **argv) {
     app.conn_by_type[2] = g_strdup(catalog_default_connection("postgres"));
 
     app.window = GTK_WINDOW(gtk_window_new());
-    gtk_window_set_title(app.window, "Hydrogen beta .2 — Groups");
+    gtk_window_set_title(app.window, "Hydrogen — Groups");
     gtk_window_set_default_size(app.window, 980, 720);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_margin_start(box, 16); gtk_widget_set_margin_end(box, 16);

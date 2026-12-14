@@ -1,14 +1,21 @@
 """Local NNTP integration tests. Run: python3 tests/test_threaded_download.py BINARY."""
 import collections
 from contextlib import closing
+import fcntl
+import json
+import os
 import pathlib
+import pty
 import re
+import select
 import signal
 import socketserver
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -48,6 +55,49 @@ class Handler(socketserver.StreamRequestHandler):
                     else:
                         self.wfile.write(b"211 600 1 600 test.group\r\n")
                     continue
+                if s.mode == "article" and command.startswith(("HEAD ", "ARTICLE ")):
+                    article_number = int(command.split()[1])
+                    if article_number != 42:
+                        self.wfile.write(b"430 no such article\r\n")
+                        continue
+                    if command.startswith("ARTICLE "):
+                        self.wfile.write(b"220 42 <42@test> article follows\r\n")
+                        self.wfile.write(
+                            b'Subject: A "quoted" subject\r\n'
+                            b"\tcontinued\r\n"
+                            b"From: Author <author@test>\r\n"
+                            b"Date: Sat, 01 Jan 2000 00:00:00 +0000\r\n"
+                            b"Message-ID: <42@test>\r\n"
+                            b"Newsgroups: test.group\r\n"
+                            b"References: <parent@test>\r\n"
+                            b"Bytes: 27\r\n"
+                            b"Lines: 2\r\n"
+                            b"X-Test: first\r\n"
+                            b"X-Test: second\r\n"
+                            b"X-Control: \x1b[31mred\r\n"
+                            b"\r\n"
+                            b"First body line\r\n"
+                            b"..dot-stuffed line\r\n"
+                            b".\r\n"
+                        )
+                    else:
+                        self.wfile.write(b"221 42 <42@test> headers follow\r\n")
+                        self.wfile.write(
+                            b'Subject: A "quoted" subject\r\n'
+                            b"\tcontinued\r\n"
+                            b"From: Author <author@test>\r\n"
+                            b"Date: Sat, 01 Jan 2000 00:00:00 +0000\r\n"
+                            b"Message-ID: <42@test>\r\n"
+                            b"Newsgroups: test.group\r\n"
+                            b"References: <parent@test>\r\n"
+                            b"Bytes: 27\r\n"
+                            b"Lines: 2\r\n"
+                            b"X-Test: first\r\n"
+                            b"X-Test: second\r\n"
+                            b"X-Control: \x1b[31mred\r\n"
+                            b".\r\n"
+                        )
+                    continue
                 if not command.startswith(("HEAD ", "XOVER ")):
                     self.wfile.write(b"500 unexpected command\r\n")
                     continue
@@ -86,7 +136,7 @@ class Handler(socketserver.StreamRequestHandler):
                         self.wfile.write(line.encode())
                         if s.mode == "slow_stream":
                             self.wfile.flush()
-                            time.sleep(0.008)
+                            time.sleep(0.02 if overview else 0.008)
                     self.wfile.write(b".\r\n")
                 finally:
                     with s.lock:
@@ -99,9 +149,142 @@ class Downloads(unittest.TestCase):
     def test_version(self):
         result = subprocess.run([BINARY, "--version"], capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "nntp2sql 0.7-beta")
+        self.assertEqual(result.stdout.strip(), "nntp2sql 0.78beta")
 
-    def run_case(self, overview, mode="normal", threads=4, limit=None):
+    def run_article(self, args):
+        with tempfile.TemporaryDirectory() as directory:
+            config = pathlib.Path(directory) / "reader.conf"
+            config.write_text(
+                f"host=127.0.0.1\nport={self.article_port}\nssl=0\nstarttls=0\ngroup=test.group\n",
+                encoding="utf-8",
+            )
+            return subprocess.run(
+                [BINARY, "--conf", str(config), *args],
+                capture_output=True, text=True, timeout=15,
+            )
+
+    def test_read_article_text_from_config_without_database(self):
+        with Server("article") as server:
+            self.article_port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = self.run_article(["--read-article", "42"])
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Subject: A "quoted" subject continued', result.stdout)
+        self.assertIn("X-Test: first", result.stdout)
+        self.assertIn("X-Test: second", result.stdout)
+        self.assertIn(r"X-Control: \x1B[31mred", result.stdout)
+        self.assertNotIn("Article body:", result.stdout)
+
+    def test_read_missing_article_reports_nntp_error(self):
+        with Server("article") as server:
+            self.article_port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = self.run_article(["--read-article", "99"])
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 14, result.stderr)
+        self.assertIn("HEAD for article 99 failed: 430", result.stderr)
+
+    def test_read_article_text_output_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "article.txt"
+            with Server("article") as server:
+                self.article_port = server.server_address[1]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = self.run_article(["--read-article", "42", "--output", str(output)])
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+            text = output.read_text(encoding="utf-8")
+            self.assertIn("Article: 42", text)
+            self.assertIn('Subject: A "quoted" subject continued', text)
+
+    def test_read_article_json_file_with_body_and_dot_unstuffing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "article.json"
+            with Server("article") as server:
+                self.article_port = server.server_address[1]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = self.run_article([
+                        "--read-article", "42", "--read-body", "--output-format", "json",
+                        "--output", str(output),
+                    ])
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+            article = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(article["group"], "test.group")
+            self.assertEqual(article["article_number"], 42)
+            self.assertEqual(article["metadata"]["subject"], 'A "quoted" subject continued')
+            self.assertEqual(
+                [h["value"] for h in article["headers"] if h["name"] == "X-Test"],
+                ["first", "second"],
+            )
+            self.assertEqual(
+                next(h["value"] for h in article["headers"] if h["name"] == "X-Control"),
+                "\x1b[31mred",
+            )
+            self.assertIn("First body line\n.dot-stuffed line\n", article["body"])
+
+    def test_read_article_uses_saved_database_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = pathlib.Path(directory) / "reader.db"
+            saved_settings = {
+                "host": "127.0.0.1",
+                "port": "119",
+                "ssl": "0",
+                "starttls": "0",
+                "group": "test.group",
+            }
+            with closing(sqlite3.connect(db)) as con:
+                con.execute("CREATE TABLE reader_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                con.executemany("INSERT INTO reader_settings (key, value) VALUES (?, ?)", saved_settings.items())
+                con.commit()
+            with Server("article") as server:
+                self.article_port = server.server_address[1]
+                saved_settings["port"] = str(self.article_port)
+                with closing(sqlite3.connect(db)) as con:
+                    con.execute("UPDATE reader_settings SET value=? WHERE key='port'", (str(self.article_port),))
+                    con.commit()
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = subprocess.run(
+                        [BINARY, "--no-config", "--db-type", "sqlite", "--db-name", str(db), "--load-config-db",
+                         "--read-article", "42"],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Article: 42", result.stdout)
+            self.assertIn("Group: test.group", result.stdout)
+            self.assertNotIn("Download complete:", result.stdout)
+            with closing(sqlite3.connect(db)) as con:
+                tables = [row[0] for row in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+                )]
+                self.assertEqual(tables, ["reader_settings"])
+                self.assertEqual(dict(con.execute("SELECT key, value FROM reader_settings")), saved_settings)
+
+    def run_case(self, overview, mode="normal", threads=4, limit=None, explicit_mode=True):
         with tempfile.TemporaryDirectory() as directory:
             db = pathlib.Path(directory) / "articles.db"
             if mode == "dbfail":
@@ -114,8 +297,8 @@ class Downloads(unittest.TestCase):
                 args = [BINARY, "--host", "127.0.0.1", "--port", str(server.server_address[1]),
                         "--db-type", "sqlite", "--db-name", str(db), "--group", "test.group",
                         "--upsert", "--threads", str(threads), "--retries", "1"]
-                if overview:
-                    args.append("--headers-only")
+                if explicit_mode:
+                    args.append("--headers-only" if overview else "--no-headers-only")
                 if limit:
                     args.extend(["--limit", str(limit)])
                 try:
@@ -155,6 +338,7 @@ class Downloads(unittest.TestCase):
 
     def test_parallel_head(self): self.run_case(False)
     def test_parallel_overview(self): self.run_case(True)
+    def test_default_headers_only(self): self.run_case(True, explicit_mode=False)
     def test_head_reconnect(self): self.run_case(False, "reconnect")
     def test_overview_reconnect(self): self.run_case(True, "reconnect")
     def test_head_exhaustion(self): self.run_case(False, "exhaust")
@@ -178,7 +362,7 @@ class Downloads(unittest.TestCase):
             skel_db = pathlib.Path(directory) / "nntp2sql.db"
             self.assertTrue(skel_db.exists())
             with closing(sqlite3.connect(skel_db)) as con:
-                settings = dict(con.execute("SELECT key, value FROM settings").fetchall())
+                settings = dict(con.execute("SELECT key, value FROM nntp2sql_settings").fetchall())
                 self.assertEqual(settings.get("schema_version"), "1")
                 self.assertEqual(settings.get("group"), "test.group")
                 self.assertEqual(settings.get("headers_only"), "1")
@@ -230,6 +414,15 @@ class Downloads(unittest.TestCase):
             (["--retries", "-1"], 2, "invalid value '-1' for --retries"),
             (["--limit", "0"], 2, "invalid value '0' for --limit"),
             (["--progress-width", "2"], 2, "invalid value '2' for --progress-width"),
+            (["--progress-mode", "rainbow"], 2, "--progress-mode must be adaptive, compact, detailed, or off"),
+            (["--color"], 2, "unknown option '--color'"),
+            (["--no-color"], 2, "unknown option '--no-color'"),
+            (["--color-theme", "dark"], 2, "unknown option '--color-theme'"),
+            (["--read-article", "0"], 2, "invalid value '0' for --read-article"),
+            (["--read-body"], 2, "--read-body, --output and --output-format require --read-article"),
+            (["--read-article", "1", "--group", "test.group", "--output-format", "xml"], 2, "--output-format must be text or json"),
+            (["--read-article", "1", "--group", "test.group", "--limit", "1"], 2, "--read-article cannot be combined"),
+            (["--read-article", "1"], 2, "--read-article requires --group"),
             (["--ssl", "--starttls", "--db-type", "sqlite", "--db-name", "x.db", "--group", "g"], 2, "cannot specify both --ssl and --starttls"),
             (["--user", "alice", "--db-type", "sqlite", "--db-name", "x.db", "--group", "g"], 2, "both --user and --pass must be provided"),
             (["--db-type", "oracle", "--db-name", "x.db", "--group", "g"], 2, "invalid --db-type 'oracle'"),
@@ -255,6 +448,9 @@ class Downloads(unittest.TestCase):
                                 "--upsert", "--threads", "2", "--retries", "0"]
                         if overview:
                             args.append("--headers-only")
+                            args.extend(["--batch-size", "25"])
+                        else:
+                            args.append("--no-headers-only")
                         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                         try:
                             live_articles = 0
@@ -329,6 +525,143 @@ class Downloads(unittest.TestCase):
                             rows = con.execute("SELECT artnum FROM articles ORDER BY artnum").fetchall()
                             self.assertEqual(len(rows), 120)
                             self.assertTrue(all(r[0] > 5000000000 for r in rows))
+
+    def test_progress_modes_and_speed_summary(self):
+        for mode in ("adaptive", "compact", "detailed", "off"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                db = pathlib.Path(directory) / "speed.db"
+                with Server("normal") as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    args = [
+                        BINARY, "--host", "127.0.0.1", "--port", str(server.server_address[1]),
+                        "--db-type", "sqlite", "--db-name", str(db), "--group", "test.group",
+                        "--headers-only", "--limit", "8", "--batch-size", "4", "--threads", "2",
+                        "--progress-mode", mode, "--show-speed",
+                    ]
+                    env = os.environ.copy()
+                    env.pop("COLUMNS", None)
+                    try:
+                        result = subprocess.run(args, capture_output=True, text=True, timeout=30, env=env)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Average download speed:", result.stdout)
+                self.assertIn("hdr/s", result.stdout)
+                self.assertNotIn("\033[", result.stdout)
+                if mode == "off":
+                    self.assertNotIn("\r", result.stdout)
+                elif mode == "compact":
+                    self.assertIn("100.0%", result.stdout)
+                    self.assertNotIn("Elapsed", result.stdout)
+                elif mode == "detailed":
+                    self.assertIn("Elapsed", result.stdout)
+
+    def test_progress_mode_is_saved_in_file_and_database(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = pathlib.Path(directory) / "nntp2sql.conf"
+            saved = subprocess.run(
+                [BINARY, "--progress-mode", "compact", "--write-conf", str(config)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(saved.returncode, 0, saved.stderr)
+            self.assertIn("progress_mode=compact\n", config.read_text())
+
+            db = pathlib.Path(directory) / "progress.db"
+            saved_db = subprocess.run(
+                [BINARY, "--db-type", "sqlite", "--db-name", str(db),
+                 "--progress-mode", "detailed", "--save-config-db"],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(saved_db.returncode, 0, saved_db.stderr)
+            with closing(sqlite3.connect(db)) as con:
+                mode = con.execute(
+                    "SELECT value FROM progress_settings WHERE key='progress_mode'"
+                ).fetchone()
+            self.assertEqual(mode, ("detailed",))
+
+    def test_terminal_resize_uses_compact_progress_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = pathlib.Path(directory) / "resize.db"
+            with Server("slow_stream") as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                master, slave = pty.openpty()
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+                args = [
+                    BINARY, "--host", "127.0.0.1", "--port", str(server.server_address[1]),
+                    "--db-type", "sqlite", "--db-name", str(db), "--group", "test.group",
+                    "--headers-only", "--limit", "600", "--batch-size", "25", "--threads", "2",
+                    "--retries", "0"
+                ]
+                env = os.environ.copy()
+                env.pop("NO_COLOR", None)
+                env.pop("COLORFGBG", None)
+                proc = subprocess.Popen(args, stdout=slave, stderr=subprocess.PIPE, env=env)
+                os.close(slave)
+                output = bytearray()
+                matched = False
+                try:
+                    time.sleep(0.1)
+                    while select.select([master], [], [], 0)[0]:
+                        try:
+                            os.read(master, 4096)
+                        except OSError:
+                            break
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 52, 0, 0))
+                    proc.send_signal(signal.SIGWINCH)
+                    deadline = time.time() + 8
+                    while time.time() < deadline:
+                        ready, _, _ = select.select([master], [], [], 0.1)
+                        if ready:
+                            try:
+                                output.extend(os.read(master, 4096))
+                            except OSError:
+                                break
+                        for chunk in output.split(b"\r\x1b[2K")[1:]:
+                            line = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", chunk).split(b"\r", 1)[0].split(b"\n", 1)[0]
+                            if b"hdr/s" in line:
+                                self.assertLessEqual(len(line), 51, line.decode(errors="replace"))
+                                matched = True
+                                break
+                        if matched or proc.poll() is not None:
+                            break
+                    self.assertTrue(matched, output.decode(errors="replace")[-2000:])
+                    proc.send_signal(signal.SIGINT)
+                    _, stderr = proc.communicate(timeout=10)
+                    self.assertEqual(proc.returncode, 128 + int(signal.SIGINT), stderr.decode(errors="replace"))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate(timeout=5)
+                    os.close(master)
+                    server.shutdown()
+                    thread.join()
+
+    def test_compact_progress_fits_configured_terminal_width(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = pathlib.Path(directory) / "compact.db"
+            with Server("normal") as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                args = [
+                    BINARY, "--host", "127.0.0.1", "--port", str(server.server_address[1]),
+                    "--db-type", "sqlite", "--db-name", str(db), "--group", "test.group",
+                    "--headers-only", "--limit", "120", "--batch-size", "20", "--threads", "2",
+                    "--progress-mode", "compact",
+                ]
+                env = os.environ.copy()
+                env["COLUMNS"] = "18"
+                try:
+                    result = subprocess.run(args, capture_output=True, text=True, timeout=30, env=env)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            progress_lines = [line for line in result.stdout.splitlines() if "%" in line]
+            self.assertTrue(progress_lines, result.stdout)
+            self.assertTrue(all(len(line.rstrip("\n")) <= 17 for line in progress_lines), progress_lines)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 .\" Manual page for hydrogen-group-viewer
-.TH HYDROGEN-GROUP-VIEWER 1 "2026-11-30" "hydrogen-group-viewer beta .2" "User Commands"
+.TH HYDROGEN-GROUP-VIEWER 1 "2026-12-14" "hydrogen-group-viewer 0.78beta" "User Commands"
 .SH NAME
 hydrogen-group-viewer \- browse the newsgroups stored in an nntp2sql database
 .SH SYNOPSIS
@@ -33,7 +33,7 @@ Print usage and the default connection strings.
 .TP
 .B \-\-version
 Print
-.B hydrogen-group-viewer beta .2
+.B hydrogen-group-viewer 0.78beta
 and exit.
 .SH USING THE WINDOW
 .TP
@@ -72,7 +72,8 @@ that SQLite still allows only one writer. No single setting or add-on improves e
 .B "DATABASE PERFORMANCE"
 section of
 .BR nntp2sql (1)
-for tuning, monitoring and durability guidance.
+for local MySQL, LAN and WAN sizing profiles, tuning, monitoring and durability guidance. These are starting
+points; article rates vary with server latency, header size, storage and concurrent work.
 .SH BUGS AND LIMITATIONS
 .IP \(bu 2
 The article count is an estimate (last \- first + 1) until headers have been downloaded for a group,

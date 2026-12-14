@@ -14,7 +14,7 @@
 #define PACKAGE_NAME "nntp2sql"
 
 /* Define to the full name and version of this package. */
-#define PACKAGE_STRING "nntp2sql 0.7-beta"
+#define PACKAGE_STRING "nntp2sql 0.78beta"
 
 /* Define to the one symbol short name of this package. */
 #define PACKAGE_TARNAME "nntp2sql"
@@ -23,7 +23,7 @@
 #define PACKAGE_URL ""
 
 /* Define to the version of this package. */
-#define PACKAGE_VERSION "0.7-beta"
+#define PACKAGE_VERSION "0.78beta"
 
 /* Version number of package */
-#define VERSION "0.7-beta"
+#define VERSION "0.78beta"

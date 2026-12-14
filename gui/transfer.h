@@ -485,16 +485,74 @@ typedef struct {
     TransferProgress *progress;
     GCancellable *cancel;
     GMutex mutex;
-    guint next_file, succeeded, partial;
+    guint next_file;
+    guint succeeded, partial;
     GError *first_error;
 } QueueDownload;
 
 typedef struct {
     QueueDownload *queue;
+    guint file_index;
     guint workers;
 } QueueFileWorker;
 
+static void queue_download_file(QueueDownload *queue, guint file_index, guint workers,
+                                NewsConnection *reuse_connection) {
+    if (g_cancellable_is_cancelled(queue->cancel)) return;
+    NewsFile *file = g_ptr_array_index(queue->files, file_index);
+    gint64 started = g_get_monotonic_time();
+    g_mutex_lock(&queue->progress->mutex);
+    file->downloading = TRUE;
+    file->progress = 0.0;
+    g_mutex_unlock(&queue->progress->mutex);
+
+    TransferSettings file_settings = *queue->settings;
+    file_settings.workers = workers;
+    GError *file_error = NULL;
+    gboolean partial = FALSE;
+    char *saved = download_file(file, &file_settings, queue->progress, queue->cancel,
+                                &file_error, TRUE, reuse_connection, &partial);
+    g_mutex_lock(&queue->progress->mutex);
+    file->elapsed = (g_get_monotonic_time() - started) / 1000000.0;
+    file->downloading = FALSE;
+    g_free(file->status);
+    if (saved) {
+        if (partial) {
+            file->status = g_strdup("Saved partial — missing parts or ranges; use PAR2/PAR3 to repair");
+        } else {
+            file->progress = 1.0;
+            file->status = g_strdup("Downloaded — complete; size and CRC32 verified");
+        }
+        g_free(file->saved_path);
+        file->saved_path = g_strdup(saved);
+    } else {
+        file->status = g_strdup_printf("Incomplete — %s",
+                                       file_error ? file_error->message : "Download failed");
+    }
+    queue->progress->files_done++;
+    g_mutex_unlock(&queue->progress->mutex);
+
+    g_mutex_lock(&queue->mutex);
+    if (saved) {
+        queue->succeeded++;
+        if (partial) queue->partial++;
+    }
+    else if (!queue->first_error && file_error) {
+        queue->first_error = file_error;
+        file_error = NULL;
+    }
+    g_mutex_unlock(&queue->mutex);
+    g_clear_error(&file_error);
+    g_free(saved);
+}
+
 static gpointer queue_file_worker(gpointer data) {
+    QueueFileWorker *worker = data;
+    queue_download_file(worker->queue, worker->file_index, worker->workers, NULL);
+    return NULL;
+}
+
+static gpointer queue_single_part_worker(gpointer data) {
     QueueFileWorker *worker = data;
     QueueDownload *queue = worker->queue;
     NewsConnection connection = {0};
@@ -503,54 +561,7 @@ static gpointer queue_file_worker(gpointer data) {
         guint index = queue->next_file++;
         g_mutex_unlock(&queue->mutex);
         if (index >= queue->files->len || g_cancellable_is_cancelled(queue->cancel)) break;
-
-        NewsFile *file = g_ptr_array_index(queue->files, index);
-        gint64 started = g_get_monotonic_time();
-        g_mutex_lock(&queue->progress->mutex);
-        file->downloading = TRUE;
-        file->progress = 0.0;
-        g_mutex_unlock(&queue->progress->mutex);
-
-        TransferSettings file_settings = *queue->settings;
-        file_settings.workers = worker->workers;
-        NewsConnection *reuse_connection = worker->workers == 1 ? &connection : NULL;
-        if (worker->workers > 1) news_close(&connection);
-        GError *file_error = NULL;
-        gboolean partial = FALSE;
-        char *saved = download_file(file, &file_settings, queue->progress, queue->cancel,
-                                    &file_error, TRUE, reuse_connection, &partial);
-        g_mutex_lock(&queue->progress->mutex);
-        file->elapsed = (g_get_monotonic_time() - started) / 1000000.0;
-        file->downloading = FALSE;
-        g_free(file->status);
-        if (saved) {
-            if (partial) {
-                file->status = g_strdup("Saved partial — missing parts or ranges; use PAR2/PAR3 to repair");
-            } else {
-                file->progress = 1.0;
-                file->status = g_strdup("Downloaded — complete; size and CRC32 verified");
-            }
-            g_free(file->saved_path);
-            file->saved_path = g_strdup(saved);
-        } else {
-            file->status = g_strdup_printf("Incomplete — %s",
-                                           file_error ? file_error->message : "Download failed");
-        }
-        queue->progress->files_done++;
-        g_mutex_unlock(&queue->progress->mutex);
-
-        g_mutex_lock(&queue->mutex);
-        if (saved) {
-            queue->succeeded++;
-            if (partial) queue->partial++;
-        }
-        else if (!queue->first_error && file_error) {
-            queue->first_error = file_error;
-            file_error = NULL;
-        }
-        g_mutex_unlock(&queue->mutex);
-        g_clear_error(&file_error);
-        g_free(saved);
+        queue_download_file(queue, index, 1, &connection);
     }
     news_close(&connection);
     return NULL;
@@ -592,42 +603,62 @@ static char *download_queued_files(GPtrArray *files, const TransferSettings *set
         g_mutex_init(&queue.mutex);
         GThread *threads[64];
         QueueFileWorker worker_data[64];
-        guint started = 0;
-        guint workers = MIN(settings->workers, files->len);
-        for (guint i = 0; i < workers; ++i) {
-            worker_data[i].queue = &queue;
-            worker_data[i].workers = 1;
+        gboolean all_single_part = TRUE;
+        for (guint i = 0; i < files->len; ++i) {
+            NewsFile *file = g_ptr_array_index(files, i);
+            if (file->parts_count > 1) {
+                all_single_part = FALSE;
+                break;
+            }
         }
-        guint remaining_workers = settings->workers - workers;
-        while (remaining_workers > 0) {
-            guint selected = G_MAXUINT, selected_capacity = 0;
+        if (all_single_part) {
+            guint workers = MIN(settings->workers, files->len), started = 0;
             for (guint i = 0; i < workers; ++i) {
-                NewsFile *file = g_ptr_array_index(files, i);
-                guint capacity = MAX(file->parts_count, 1U);
-                if (worker_data[i].workers >= capacity) continue;
-                if (selected == G_MAXUINT ||
-                    (guint64)worker_data[i].workers * selected_capacity <
-                    (guint64)worker_data[selected].workers * capacity) {
-                    selected = i;
-                    selected_capacity = capacity;
+                worker_data[i] = (QueueFileWorker){&queue, 0, 1};
+                GError *thread_error = NULL;
+                GThread *thread = g_thread_try_new("yenc-file", queue_single_part_worker,
+                                                   &worker_data[i], &thread_error);
+                if (thread) {
+                    threads[started++] = thread;
+                } else {
+                    if (thread_error)
+                        g_warning("Could not start a queued file worker; downloading it synchronously: %s",
+                                  thread_error->message);
+                    g_clear_error(&thread_error);
+                    queue_single_part_worker(&worker_data[i]);
                 }
             }
-            if (selected == G_MAXUINT) break;
-            worker_data[selected].workers++;
-            remaining_workers--;
+            for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
+        } else {
+            guint next_file = 0;
+            while (next_file < files->len && !g_cancellable_is_cancelled(cancel)) {
+                guint batch_size = 0, available_workers = settings->workers, started = 0;
+                while (next_file < files->len && available_workers > 0) {
+                    NewsFile *file = g_ptr_array_index(files, next_file);
+                    guint capacity = MAX(file->parts_count, 1U);
+                    guint file_workers = MIN(capacity, available_workers);
+                    worker_data[batch_size++] = (QueueFileWorker){&queue, next_file, file_workers};
+                    available_workers -= file_workers;
+                    next_file++;
+                }
+                for (guint i = 0; i < batch_size; ++i) {
+                    if (g_cancellable_is_cancelled(cancel)) break;
+                    GError *thread_error = NULL;
+                    GThread *thread = g_thread_try_new("yenc-file", queue_file_worker,
+                                                       &worker_data[i], &thread_error);
+                    if (thread) {
+                        threads[started++] = thread;
+                    } else {
+                        if (thread_error)
+                            g_warning("Could not start a queued file worker; downloading it synchronously: %s",
+                                      thread_error->message);
+                        g_clear_error(&thread_error);
+                        queue_file_worker(&worker_data[i]);
+                    }
+                }
+                for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
+            }
         }
-        for (guint i = 0; i < workers; ++i) {
-            GError *thread_error = NULL;
-            GThread *thread = g_thread_try_new("yenc-file", queue_file_worker, &worker_data[i], &thread_error);
-            if (thread) threads[started++] = thread;
-            else if (thread_error) g_warning("Could not start a queued file worker: %s", thread_error->message);
-            g_clear_error(&thread_error);
-        }
-        if (!started) {
-            QueueFileWorker fallback = {&queue, 1};
-            queue_file_worker(&fallback);
-        }
-        for (guint i = 0; i < started; ++i) g_thread_join(threads[i]);
 
         guint succeeded = queue.succeeded;
         guint partial = queue.partial;

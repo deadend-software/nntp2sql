@@ -1,5 +1,5 @@
 .\" Manual page for isotope-viewer
-.TH ISOTOPE-VIEWER 1 "2026-11-30" "isotope-viewer beta .3" "User Commands"
+.TH ISOTOPE-VIEWER 1 "2026-12-14" "isotope-viewer 0.78beta" "User Commands"
 .SH NAME
 isotope-viewer \- browse nntp2sql articles and yEnc files, read text articles, and view images
 .SH SYNOPSIS
@@ -32,7 +32,7 @@ Print command-line usage and exit.
 .TP
 .B \-\-version
 Print
-.B isotope-viewer beta .3
+.B isotope-viewer 0.78beta
 and exit.
 .SH CONNECTION STRINGS
 .TP
@@ -194,7 +194,8 @@ that SQLite still allows only one writer. No single setting or add-on improves e
 .B "DATABASE PERFORMANCE"
 section of
 .BR nntp2sql (1)
-for tuning, monitoring and durability guidance.
+for local MySQL, LAN and WAN sizing profiles, tuning, monitoring and durability guidance. These are starting
+points; article rates vary with server latency, header size, storage and concurrent work.
 .SH ARTICLE WINDOW
 Read article opens a window with the article's Subject, From, Date, Newsgroups and Message-ID, its text, and
 a

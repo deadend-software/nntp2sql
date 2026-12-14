@@ -1,0 +1,120 @@
+.\" Manual page for tetra
+.TH TETRA 1 "2026-12-14" "tetra 0.78beta" "User Commands"
+.SH NAME
+tetra \- ncurses configuration and launch interface for nntp2sql
+.SH SYNOPSIS
+.B tetra
+.RI [ options ]
+.SH DESCRIPTION
+.B tetra
+is an interactive terminal frontend for
+.BR nntp2sql .
+It edits server, database, group, download, and progress-display settings, saves them in the standard
+.B nntp2sql
+configuration format, and launches the downloader in the foreground.
+.PP
+The frontend shares the configuration file used by
+.BR nntp2sql :
+.B ~/.config/nntp2sql/nntp2sql.conf
+or
+.BR $XDG_CONFIG_HOME/nntp2sql/nntp2sql.conf .
+Saved files are written atomically with permissions set to 0600. Passwords are masked on screen
+and are not passed as process arguments.
+.SH OPTIONS
+.TP
+.BI \-\-config " FILE"
+Use this profile instead of the default
+.B nntp2sql
+configuration file.
+.TP
+.BI \-\-backend " PATH"
+Use this
+.B nntp2sql
+executable. By default,
+.B tetra
+looks beside itself, then uses
+.BR PATH .
+.TP
+.B \-\-no-color
+Disable ncurses colors. This is the default.
+.TP
+.B \-\-color
+Enable the ncurses palette. Colors are disabled unless this option is supplied.
+.TP
+.BI \-\-theme " auto|dark|light"
+Choose the ncurses palette when colors are enabled. The default,
+.BR auto ,
+uses
+.B COLORFGBG
+when available and otherwise selects the dark palette.
+.TP
+.B \-\-help
+Show usage and keyboard shortcuts.
+.TP
+.B \-\-version
+Print the
+.B tetra
+version and exit.
+.SH INTERACTIVE USE
+.TP
+.B Up/Down
+Move through the settings; the
+.B j
+and
+.B k
+keys work as alternatives.
+.TP
+.B Enter
+Edit a value. Password fields are masked while typing.
+.TP
+.B Left/Right
+Cycle security mode, database engine, fetch mode, or progress mode. Press
+.B Enter
+on an option field to open its choice menu.
+.TP
+.B Progress mode
+Choose
+.BR adaptive ,
+.BR compact ,
+.BR detailed ,
+or
+.BR off .
+This setting is saved in the shared
+.B nntp2sql
+profile.
+.TP
+.B F2, s
+Save the current profile.
+.TP
+.B F3, l
+Load the profile from the selected path.
+.TP
+.B F4
+Save the current settings to the configured database. Before storing, Tetra warns that NNTP credentials
+are saved in plain text and asks for confirmation.
+.TP
+.B F5, r
+Validate, save, and launch
+.BR nntp2sql .
+.TP
+.B F10, q
+Quit. Unsaved changes require a second quit key press.
+.PP
+The downloader takes over the terminal while it runs. Pressing Ctrl+C is delivered to
+.BR nntp2sql ,
+which performs its normal graceful stop and commits stored progress before returning to
+.BR tetra .
+The frontend then exits with status 130.
+.PP
+For hardware and network sizing, and for tuning worker counts and batch sizes, see the performance profiles in
+.BR nntp2sql (1).
+.SH FILES
+.TP
+.B ~/.config/nntp2sql/nntp2sql.conf
+Default shared profile. It contains plain-text passwords and is saved with mode 0600.
+.SH BUILDING
+.B tetra
+is built on POSIX systems when ncurses development headers and libraries are available.
+Use
+.B ../configure --disable-tetra
+to omit it.
