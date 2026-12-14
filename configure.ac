@@ -13,6 +13,10 @@ PKG_PROG_PKG_CONFIG
 # Option to build viewer
 AC_ARG_ENABLE([viewer], AS_HELP_STRING([--enable-viewer],[Build GTK viewer (isotope-viewer)]), [], [enable_viewer=yes])
 AM_CONDITIONAL([BUILD_VIEWER],[test "x$enable_viewer" = "xyes"])
+AC_ARG_ENABLE([macos-bundles],
+  AS_HELP_STRING([--enable-macos-bundles],[Build isotope-viewer and hydrogen-group-viewer as macOS .app bundles]),
+  [], [enable_macos_bundles=no])
+AS_IF([test "x$enable_macos_bundles" = "xyes"], [enable_viewer=yes])
 AC_ARG_ENABLE([tetra], AS_HELP_STRING([--disable-tetra],[Do not build the ncurses frontend]), [], [enable_tetra=yes])
 AC_ARG_ENABLE([static],
   AS_HELP_STRING([--enable-static],[Link executables statically (requires static dependency libraries)]),
@@ -28,6 +32,10 @@ case "$host_os" in
 esac
 AM_CONDITIONAL([HOST_DARWIN],[test "x$host_darwin" = "xyes"])
 AM_CONDITIONAL([HOST_WINDOWS],[test "x$host_windows" = "xyes"])
+AS_IF([test "x$enable_macos_bundles" = "xyes" && test "x$host_darwin" != "xyes"], [
+  AC_MSG_ERROR([--enable-macos-bundles is only supported when building for macOS])
+])
+AM_CONDITIONAL([MACOS_BUNDLES],[test "x$enable_macos_bundles" = "xyes"])
 if test "x$host_windows" = "xyes"; then
   AC_CHECK_TOOL([WINDRES],[windres])
   if test "x$enable_tetra" = "xyes"; then

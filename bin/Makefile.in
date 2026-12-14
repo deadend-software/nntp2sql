@@ -96,6 +96,9 @@ bin_PROGRAMS = nntp2sql$(EXEEXT) $(am__EXEEXT_1) $(am__EXEEXT_2)
 @HOST_DARWIN_TRUE@am__append_3 = -framework AppKit -lobjc
 @HOST_WINDOWS_TRUE@am__append_4 = isotope-viewer_rc.o
 @HOST_WINDOWS_TRUE@am__append_5 = hydrogen-group-viewer_rc.o
+@MACOS_BUNDLES_TRUE@am__append_6 = isotope-viewer.app hydrogen-group-viewer.app
+@MACOS_BUNDLES_TRUE@am__append_7 = install-exec-local
+@MACOS_BUNDLES_TRUE@am__append_8 = uninstall-local
 subdir = bin
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/configure.ac
@@ -341,6 +344,7 @@ GUI_EXTRA_LINK = $(am__append_3)
 ISOTOPE_ICON_OBJ = $(am__append_4)
 HYDROGEN_ICON_OBJ = $(am__append_5)
 @HOST_WINDOWS_TRUE@CLEANFILES = isotope-viewer_rc.o hydrogen-group-viewer_rc.o
+@MACOS_BUNDLES_TRUE@all-local: $(am__append_6)
 all: all-am
 
 .SUFFIXES:
@@ -632,6 +636,7 @@ distdir-am: $(DISTFILES)
 check-am: all-am
 check: check-am
 all-am: Makefile $(PROGRAMS)
+@MACOS_BUNDLES_TRUE@all-am: $(am__append_6)
 installdirs:
 	for dir in "$(DESTDIR)$(bindir)"; do \
 	  test -z "$$dir" || $(MKDIR_P) "$$dir"; \
@@ -699,7 +704,7 @@ install-dvi: install-dvi-am
 
 install-dvi-am:
 
-install-exec-am: install-binPROGRAMS
+install-exec-am: install-binPROGRAMS $(am__append_7)
 
 install-html: install-html-am
 
@@ -742,7 +747,7 @@ ps: ps-am
 
 ps-am:
 
-uninstall-am: uninstall-binPROGRAMS
+uninstall-am: uninstall-binPROGRAMS $(am__append_8)
 
 .MAKE: install-am install-strip
 
@@ -758,7 +763,7 @@ uninstall-am: uninstall-binPROGRAMS
 	installdirs maintainer-clean maintainer-clean-generic \
 	mostlyclean mostlyclean-compile mostlyclean-generic pdf pdf-am \
 	ps ps-am tags tags-am uninstall uninstall-am \
-	uninstall-binPROGRAMS
+	uninstall-binPROGRAMS $(am__append_7) $(am__append_8)
 
 .PRECIOUS: Makefile
 
@@ -766,6 +771,29 @@ uninstall-am: uninstall-binPROGRAMS
 @HOST_WINDOWS_TRUE@	$(WINDRES) -I $(top_srcdir)/icons $(top_srcdir)/icons/isotope-viewer.rc -o $@
 @HOST_WINDOWS_TRUE@hydrogen-group-viewer_rc.o: $(top_srcdir)/icons/hydrogen-group-viewer.rc $(top_srcdir)/icons/hydrogen-group-viewer.ico
 @HOST_WINDOWS_TRUE@	$(WINDRES) -I $(top_srcdir)/icons $(top_srcdir)/icons/hydrogen-group-viewer.rc -o $@
+
+@MACOS_BUNDLES_TRUE@isotope-viewer.app: isotope-viewer $(top_srcdir)/icons/isotope-viewer.plist $(top_srcdir)/icons/isotope-viewer.icns
+@MACOS_BUNDLES_TRUE@	$(AM_V_GEN)rm -rf "$@"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(MKDIR_P) "$@/Contents/MacOS" "$@/Contents/Resources"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(INSTALL_PROGRAM) isotope-viewer "$@/Contents/MacOS/isotope-viewer"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/isotope-viewer.plist "$@/Contents/Info.plist"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/isotope-viewer.icns "$@/Contents/Resources/isotope-viewer.icns"
+
+@MACOS_BUNDLES_TRUE@hydrogen-group-viewer.app: hydrogen-group-viewer $(top_srcdir)/icons/hydrogen-group-viewer.plist $(top_srcdir)/icons/hydrogen-group-viewer.icns
+@MACOS_BUNDLES_TRUE@	$(AM_V_GEN)rm -rf "$@"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(MKDIR_P) "$@/Contents/MacOS" "$@/Contents/Resources"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(INSTALL_PROGRAM) hydrogen-group-viewer "$@/Contents/MacOS/hydrogen-group-viewer"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/hydrogen-group-viewer.plist "$@/Contents/Info.plist"
+@MACOS_BUNDLES_TRUE@	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/hydrogen-group-viewer.icns "$@/Contents/Resources/hydrogen-group-viewer.icns"
+
+@MACOS_BUNDLES_TRUE@clean-local:
+@MACOS_BUNDLES_TRUE@	-$(am__rm_rf) isotope-viewer.app hydrogen-group-viewer.app
+@MACOS_BUNDLES_TRUE@install-exec-local: all-local
+@MACOS_BUNDLES_TRUE@	$(MKDIR_P) "$(DESTDIR)$(prefix)/Applications"
+@MACOS_BUNDLES_TRUE@	cp -R isotope-viewer.app "$(DESTDIR)$(prefix)/Applications/"
+@MACOS_BUNDLES_TRUE@	cp -R hydrogen-group-viewer.app "$(DESTDIR)$(prefix)/Applications/"
+@MACOS_BUNDLES_TRUE@uninstall-local:
+@MACOS_BUNDLES_TRUE@	-$(am__rm_rf) "$(DESTDIR)$(prefix)/Applications/isotope-viewer.app" "$(DESTDIR)$(prefix)/Applications/hydrogen-group-viewer.app"
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

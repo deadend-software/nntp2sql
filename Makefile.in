@@ -452,7 +452,8 @@ EXTRA_DIST = \
 	gui/viewer_parts/article_windows.inc gui/viewer_parts/download_manager.inc \
 	gui/viewer_parts/article_reader.inc gui/viewer_parts/application.inc \
 	gui/group_viewer.c gui/catalog.h gui/transfer.h gui/yenc.h gui/article.h gui/icon.h \
-	icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc
+	icons/make-icons.sh icons/isotope-viewer.rc icons/hydrogen-group-viewer.rc \
+	icons/isotope-viewer.plist icons/hydrogen-group-viewer.plist
 all: config.h
 	$(MAKE) $(AM_MAKEFLAGS) all-recursive
 

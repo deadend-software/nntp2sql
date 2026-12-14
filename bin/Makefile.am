@@ -46,3 +46,32 @@ hydrogen-group-viewer_rc.o: $(top_srcdir)/icons/hydrogen-group-viewer.rc $(top_s
 	$(WINDRES) -I $(top_srcdir)/icons $(top_srcdir)/icons/hydrogen-group-viewer.rc -o $@
 CLEANFILES = isotope-viewer_rc.o hydrogen-group-viewer_rc.o
 endif
+
+if MACOS_BUNDLES
+all-local: isotope-viewer.app hydrogen-group-viewer.app
+
+isotope-viewer.app: isotope-viewer $(top_srcdir)/icons/isotope-viewer.plist $(top_srcdir)/icons/isotope-viewer.icns
+	$(AM_V_GEN)rm -rf "$@"
+	$(AM_V_at)$(MKDIR_P) "$@/Contents/MacOS" "$@/Contents/Resources"
+	$(AM_V_at)$(INSTALL_PROGRAM) isotope-viewer "$@/Contents/MacOS/isotope-viewer"
+	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/isotope-viewer.plist "$@/Contents/Info.plist"
+	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/isotope-viewer.icns "$@/Contents/Resources/isotope-viewer.icns"
+
+hydrogen-group-viewer.app: hydrogen-group-viewer $(top_srcdir)/icons/hydrogen-group-viewer.plist $(top_srcdir)/icons/hydrogen-group-viewer.icns
+	$(AM_V_GEN)rm -rf "$@"
+	$(AM_V_at)$(MKDIR_P) "$@/Contents/MacOS" "$@/Contents/Resources"
+	$(AM_V_at)$(INSTALL_PROGRAM) hydrogen-group-viewer "$@/Contents/MacOS/hydrogen-group-viewer"
+	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/hydrogen-group-viewer.plist "$@/Contents/Info.plist"
+	$(AM_V_at)$(INSTALL_DATA) $(top_srcdir)/icons/hydrogen-group-viewer.icns "$@/Contents/Resources/hydrogen-group-viewer.icns"
+
+clean-local:
+	-$(am__rm_rf) isotope-viewer.app hydrogen-group-viewer.app
+
+install-exec-local: all-local
+	$(MKDIR_P) "$(DESTDIR)$(prefix)/Applications"
+	cp -R isotope-viewer.app "$(DESTDIR)$(prefix)/Applications/"
+	cp -R hydrogen-group-viewer.app "$(DESTDIR)$(prefix)/Applications/"
+
+uninstall-local:
+	-$(am__rm_rf) "$(DESTDIR)$(prefix)/Applications/isotope-viewer.app" "$(DESTDIR)$(prefix)/Applications/hydrogen-group-viewer.app"
+endif

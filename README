@@ -26,6 +26,10 @@ Build:
   make
   sudo make install
 
+On macOS, pass `../configure --enable-macos-bundles` to also build
+`bin/isotope-viewer.app` and `bin/hydrogen-group-viewer.app`. The bundles are
+installed under `<prefix>/Applications` by `make install`.
+
 Executables are built in bin/ under the build directory (or repository/bin for an in-tree build).
 
 Performance profiles and optimization tips for local MySQL, LAN, and WAN use are documented in README.md

@@ -138,6 +138,9 @@ sudo make install        # installs the programs and their man pages
 - Build in a separate directory to keep generated files out of the source tree.
 - Executables are built in `bin/` under the build directory (for an in-tree build, the repository's `bin/`).
 - The viewers are built by default; disable them with `../configure --disable-viewer`.
+- On macOS, `../configure --enable-macos-bundles` also builds
+  `bin/isotope-viewer.app` and `bin/hydrogen-group-viewer.app`; `make install` installs them under
+  `<prefix>/Applications`.
 - Tetra is built by default on POSIX systems; use `../configure --disable-tetra` to omit the ncurses frontend.
 - PostgreSQL support is built into `nntp2sql` when `libpq` is found.
 - Use `../configure --enable-static` to statically link the executables. All enabled dependencies must provide

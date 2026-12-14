@@ -627,6 +627,8 @@ HOST_WINDOWS_FALSE
 HOST_WINDOWS_TRUE
 HOST_DARWIN_FALSE
 HOST_DARWIN_TRUE
+MACOS_BUNDLES_FALSE
+MACOS_BUNDLES_TRUE
 STATIC_LDFLAGS
 BUILD_VIEWER_FALSE
 BUILD_VIEWER_TRUE
@@ -735,6 +737,7 @@ enable_option_checking
 enable_silent_rules
 enable_dependency_tracking
 enable_viewer
+enable_macos_bundles
 enable_tetra
 enable_static
 with_postgres
@@ -1396,6 +1399,7 @@ Optional Features:
   --disable-dependency-tracking
                           speeds up one-time build
   --enable-viewer         Build GTK viewer (isotope-viewer)
+  --enable-macos-bundles  Build isotope-viewer and hydrogen-group-viewer as macOS .app bundles
   --disable-tetra         Do not build the ncurses frontend
   --enable-static         Link executables statically (requires static
                           dependency libraries)
@@ -4987,6 +4991,19 @@ else case e in #(
 esac
 fi
 
+# Check whether --enable-macos-bundles was given.
+if test ${enable_macos_bundles+y}
+then :
+  enableval=$enable_macos_bundles;
+else case e in #(
+  e) enable_macos_bundles=no ;;
+esac
+fi
+
+if test "x$enable_macos_bundles" = "xyes"; then
+  enable_viewer=yes
+fi
+
  if test "x$enable_viewer" = "xyes"; then
   BUILD_VIEWER_TRUE=
   BUILD_VIEWER_FALSE='#'
@@ -5075,6 +5092,17 @@ IFS=$as_save_IFS
 
 fi ;;
 esac
+fi
+
+if test "x$enable_macos_bundles" = "xyes" && test "x$host_darwin" != "xyes"; then
+  as_fn_error $? "--enable-macos-bundles is only supported when building for macOS" "$LINENO" 5
+fi
+ if test "x$enable_macos_bundles" = "xyes"; then
+  MACOS_BUNDLES_TRUE=
+  MACOS_BUNDLES_FALSE='#'
+else
+  MACOS_BUNDLES_TRUE='#'
+  MACOS_BUNDLES_FALSE=
 fi
 WINDRES=$ac_cv_prog_WINDRES
 if test -n "$WINDRES"; then
