@@ -593,4 +593,3 @@ The first suite also checks the CLI version output; both viewer executables supp
 (database connection, detection and loading shared by the viewers), `gui/transfer.h` and `gui/yenc.h`
 (downloading and yEnc decoding), `man/` (manual pages), `configure.ac` and `Makefile.am`.
 
-Cherry Soda Research and Software
