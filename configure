@@ -623,12 +623,12 @@ BUILD_TETRA_TRUE
 TETRA_NCURSES_LIBS
 TETRA_NCURSES_CFLAGS
 WINDRES
+MACOS_BUNDLES_FALSE
+MACOS_BUNDLES_TRUE
 HOST_WINDOWS_FALSE
 HOST_WINDOWS_TRUE
 HOST_DARWIN_FALSE
 HOST_DARWIN_TRUE
-MACOS_BUNDLES_FALSE
-MACOS_BUNDLES_TRUE
 STATIC_LDFLAGS
 BUILD_VIEWER_FALSE
 BUILD_VIEWER_TRUE
@@ -660,6 +660,7 @@ AM_V
 CSCOPE
 ETAGS
 CTAGS
+am__tar_ignore_stderr
 am__untar
 am__tar
 AMTAR
@@ -1399,7 +1400,8 @@ Optional Features:
   --disable-dependency-tracking
                           speeds up one-time build
   --enable-viewer         Build GTK viewer (isotope-viewer)
-  --enable-macos-bundles  Build isotope-viewer and hydrogen-group-viewer as macOS .app bundles
+  --enable-macos-bundles  Build isotope-viewer and hydrogen-group-viewer as
+                          macOS .app bundles
   --disable-tetra         Do not build the ncurses frontend
   --enable-static         Link executables statically (requires static
                           dependency libraries)
@@ -2612,7 +2614,7 @@ case $host_os in *\ *) host_os=`printf '%s\n' "$host_os" | sed 's/ /-/g'`;; esac
 
 
 
-am__api_version='1.18'
+am__api_version='1.19'
 
 
   # Find a good install program.  We prefer a C program (faster),
@@ -3347,10 +3349,15 @@ mkdir_p='$(MKDIR_P)'
 
 # We need awk for the "check" target (and possibly the TAP driver).  The
 # system "awk" is bad on some platforms.
-# Always define AMTAR for backward compatibility.  Yes, it's still used
-# in the wild :-(  We should find a proper way to deprecate it ...
+# Always define AMTAR for backward compatibility.  It's still used
+# in the wild, let's not break things.
 AMTAR='$${TAR-tar}'
 
+
+# The dist rules treat anything $(am__tar) writes to standard error as
+# a failure (automake bug#19614).  Set this to "yes" for archivers that
+# write there when all is well; cpio reports a block count.
+am__tar_ignore_stderr=no
 
 # We'll loop over all known methods to create a tar archive until one works.
 _am_tools='gnutar plaintar pax cpio none'
@@ -3402,11 +3409,12 @@ printf %s "checking how to create a ustar tar archive... " >&6; }
   _am_tools=${am_cv_prog_tar_ustar-$_am_tools}
 
   for _am_tool in $_am_tools; do
+    am__tar_ignore_stderr=no
     case $_am_tool in
     gnutar)
       for _am_tar in tar gnutar gtar; do
-        { echo "$as_me:$LINENO: $_am_tar --version" >&5
-   ($_am_tar --version) >&5 2>&5
+        { echo "$as_me:$LINENO: $_am_tar --version | grep GNU >/dev/null" >&5
+   ($_am_tar --version | grep GNU >/dev/null) >&5 2>&5
    ac_status=$?
    echo "$as_me:$LINENO: \$? = $ac_status" >&5
    (exit $ac_status); } && break
@@ -3418,7 +3426,7 @@ printf %s "checking how to create a ustar tar archive... " >&6; }
     plaintar)
       # Must skip GNU tar: if it does not support --format= it doesn't create
       # ustar tarball either.
-      (tar --version) >/dev/null 2>&1 && continue
+      (tar --version | grep GNU) >/dev/null 2>&1 && continue
       am__tar='tar chf - "$$tardir"'
       am__tar_='tar chf - "$tardir"'
       am__untar='tar xf -'
@@ -3432,6 +3440,7 @@ printf %s "checking how to create a ustar tar archive... " >&6; }
       am__tar='find "$$tardir" -print | cpio -o -H ustar -L'
       am__tar_='find "$tardir" -print | cpio -o -H ustar -L'
       am__untar='cpio -i -H ustar -d'
+      am__tar_ignore_stderr=yes
       ;;
     none)
       am__tar=false
@@ -3480,6 +3489,7 @@ fi
 
   { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $am_cv_prog_tar_ustar" >&5
 printf '%s\n' "$am_cv_prog_tar_ustar" >&6; }
+
 
 
 
@@ -4978,9 +4988,6 @@ printf '%s\n' "no" >&6; }
 		PKG_CONFIG=""
 	fi
 fi
-if test -z "$PKG_CONFIG"; then
-	as_fn_error $? "pkg-config not found" "$LINENO" 5
-fi
 # Option to build viewer
 # Check whether --enable-viewer was given.
 if test ${enable_viewer+y}
@@ -4989,6 +4996,14 @@ then :
 else case e in #(
   e) enable_viewer=yes ;;
 esac
+fi
+
+ if test "x$enable_viewer" = "xyes"; then
+  BUILD_VIEWER_TRUE=
+  BUILD_VIEWER_FALSE='#'
+else
+  BUILD_VIEWER_TRUE='#'
+  BUILD_VIEWER_FALSE=
 fi
 
 # Check whether --enable-macos-bundles was given.
@@ -5000,18 +5015,10 @@ else case e in #(
 esac
 fi
 
-if test "x$enable_macos_bundles" = "xyes"; then
+if test "x$enable_macos_bundles" = "xyes"
+then :
   enable_viewer=yes
 fi
-
- if test "x$enable_viewer" = "xyes"; then
-  BUILD_VIEWER_TRUE=
-  BUILD_VIEWER_FALSE='#'
-else
-  BUILD_VIEWER_TRUE='#'
-  BUILD_VIEWER_FALSE=
-fi
-
 # Check whether --enable-tetra was given.
 if test ${enable_tetra+y}
 then :
@@ -5058,6 +5065,20 @@ else
   HOST_WINDOWS_FALSE=
 fi
 
+if test "x$enable_macos_bundles" = "xyes" && test "x$host_darwin" != "xyes"
+then :
+
+  as_fn_error $? "--enable-macos-bundles is only supported when building for macOS" "$LINENO" 5
+
+fi
+ if test "x$enable_macos_bundles" = "xyes"; then
+  MACOS_BUNDLES_TRUE=
+  MACOS_BUNDLES_FALSE='#'
+else
+  MACOS_BUNDLES_TRUE='#'
+  MACOS_BUNDLES_FALSE=
+fi
+
 if test "x$host_windows" = "xyes"; then
   if test -n "$ac_tool_prefix"; then
   # Extract the first word of "${ac_tool_prefix}windres", so it can be a program name with args.
@@ -5092,17 +5113,6 @@ IFS=$as_save_IFS
 
 fi ;;
 esac
-fi
-
-if test "x$enable_macos_bundles" = "xyes" && test "x$host_darwin" != "xyes"; then
-  as_fn_error $? "--enable-macos-bundles is only supported when building for macOS" "$LINENO" 5
-fi
- if test "x$enable_macos_bundles" = "xyes"; then
-  MACOS_BUNDLES_TRUE=
-  MACOS_BUNDLES_FALSE='#'
-else
-  MACOS_BUNDLES_TRUE='#'
-  MACOS_BUNDLES_FALSE=
 fi
 WINDRES=$ac_cv_prog_WINDRES
 if test -n "$WINDRES"; then
@@ -6085,6 +6095,10 @@ Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${HOST_WINDOWS_TRUE}" && test -z "${HOST_WINDOWS_FALSE}"; then
   as_fn_error $? "conditional \"HOST_WINDOWS\" was never defined.
+Usually this means the macro was only invoked conditionally." "$LINENO" 5
+fi
+if test -z "${MACOS_BUNDLES_TRUE}" && test -z "${MACOS_BUNDLES_FALSE}"; then
+  as_fn_error $? "conditional \"MACOS_BUNDLES\" was never defined.
 Usually this means the macro was only invoked conditionally." "$LINENO" 5
 fi
 if test -z "${BUILD_TETRA_TRUE}" && test -z "${BUILD_TETRA_FALSE}"; then
