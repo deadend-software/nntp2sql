@@ -1,4 +1,6 @@
 int main(int argc, char **argv) {
+    /* Keep terminal and configuration text in the user's locale, including UTF-8 locales. */
+    (void)setlocale(LC_ALL, "");
     if (argc == 2 && !strcmp(argv[1], "--version")) {
 #ifdef PACKAGE_VERSION
         printf("nntp2sql %s\n", PACKAGE_VERSION);

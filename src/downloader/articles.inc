@@ -595,7 +595,12 @@ static int read_article_from_server(const char *host, const char *port, int use_
 
     char *separator = strstr(response, "\n\n");
     size_t headers_len = separator ? (size_t)(separator - response) : strlen(response);
-    char *headers = strndup(response, headers_len);
+    /* strndup is POSIX/GNU, not part of ISO C99; keep the CLI portable. */
+    char *headers = malloc(headers_len + 1);
+    if (headers) {
+        memcpy(headers, response, headers_len);
+        headers[headers_len] = '\0';
+    }
     const char *body = separator ? separator + 2 : include_body ? "" : NULL;
     if (!headers) fatal(ERR_RUNTIME, "Out of memory preparing article output");
     FILE *out = stdout;

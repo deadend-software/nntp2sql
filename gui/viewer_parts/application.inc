@@ -27,6 +27,46 @@ static void choose_folder(GtkButton *button, gpointer data) {
     }
     gtk_file_dialog_select_folder(dialog, app->window, NULL, folder_selected, app); g_object_unref(dialog);
 }
+static void sqlite_file_selected(GObject *source, GAsyncResult *result, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, &error);
+    if (file) {
+        char *path = g_file_get_path(file);
+        if (path && *path) {
+            gtk_editable_set_text(GTK_EDITABLE(app->connection), path);
+            if (app->db_path) gtk_editable_set_text(GTK_EDITABLE(app->db_path), path);
+            g_free(app->conn_by_type[0]);
+            app->conn_by_type[0] = g_strdup(path);
+            save_preferences(app);
+        } else {
+            status(app, "Choose a local SQLite database file.");
+        }
+        g_free(path);
+        g_object_unref(file);
+    } else if (error && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        status(app, error->message);
+    }
+    g_clear_error(&error);
+}
+static void choose_sqlite_file(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Select SQLite database");
+    GtkFileFilter *filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "SQLite databases");
+    gtk_file_filter_add_pattern(filter, "*.db");
+    gtk_file_filter_add_pattern(filter, "*.sqlite");
+    gtk_file_filter_add_pattern(filter, "*.sqlite3");
+    GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+    g_list_store_append(filters, filter);
+    gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+    g_object_unref(filters);
+    g_object_unref(filter);
+    gtk_file_dialog_open(dialog, app->settings_window, NULL, sqlite_file_selected, app);
+    g_object_unref(dialog);
+}
 static gboolean close_window(GtkWindow *window, gpointer data) {
     (void)window; App *app = data;
     save_preferences(app);
@@ -138,7 +178,8 @@ int main(int argc, char **argv) {
     app.detect_dbs = icon_action_button("system-search-symbolic", "Detect databases");
     app.connection = text_entry(catalog_default_placeholder("sqlite"));
     gtk_editable_set_text(GTK_EDITABLE(app.connection), app.conn_by_type[0]);
-    gtk_widget_set_hexpand(app.connection, TRUE);
+    app.sqlite_browse = icon_action_button("document-open-symbolic", "Choose SQLite file");
+    app.connect = icon_action_button("network-connect-symbolic", "Connect / open database");
     app.load = icon_action_button("document-open-symbolic", "Open / reload database");
     app.settings_button = icon_action_button("preferences-system-symbolic", "Settings");
     gtk_header_bar_pack_start(GTK_HEADER_BAR(header), app.detect_dbs);
@@ -147,9 +188,35 @@ int main(int argc, char **argv) {
     gtk_box_append(GTK_BOX(dbrow), app.dbtype);
     gtk_box_append(GTK_BOX(dbrow), gtk_label_new("Database"));
     gtk_box_append(GTK_BOX(dbrow), app.db_dropdown);
-    gtk_box_append(GTK_BOX(dbrow), app.connection);
     gtk_box_append(GTK_BOX(settings_box), gtk_label_new("Database connection"));
     gtk_box_append(GTK_BOX(settings_box), dbrow);
+    app.db_fields = gtk_stack_new();
+    gtk_stack_set_transition_type(GTK_STACK(app.db_fields), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
+    GtkWidget *sqlite_page = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    app.db_path = text_entry("SQLite database file (.db, .sqlite, or .sqlite3)");
+    gtk_widget_set_hexpand(app.db_path, TRUE);
+    gtk_box_append(GTK_BOX(sqlite_page), gtk_label_new("File"));
+    gtk_box_append(GTK_BOX(sqlite_page), app.db_path);
+    gtk_box_append(GTK_BOX(sqlite_page), app.sqlite_browse);
+    gtk_stack_add_titled(GTK_STACK(app.db_fields), sqlite_page, "sqlite", "SQLite");
+    GtkWidget *server_grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(server_grid), 10);
+    gtk_grid_set_row_spacing(GTK_GRID(server_grid), 6);
+    app.db_host = text_entry("127.0.0.1");
+    app.db_port = gtk_spin_button_new_with_range(1, 65535, 1);
+    app.db_name = text_entry("nntp2sql");
+    app.db_user = text_entry("Database username");
+    app.db_password = gtk_password_entry_new();
+    settings_field(server_grid, "Host", app.db_host, 0, 0, 2);
+    settings_field(server_grid, "Port", app.db_port, 2, 0, 1);
+    settings_field(server_grid, "Database", app.db_name, 3, 0, 2);
+    settings_field(server_grid, "Username", app.db_user, 0, 2, 2);
+    settings_field(server_grid, "Password", app.db_password, 2, 2, 2);
+    gtk_stack_add_titled(GTK_STACK(app.db_fields), server_grid, "server", "Server");
+    gtk_box_append(GTK_BOX(settings_box), app.db_fields);
+    gtk_box_append(GTK_BOX(settings_box), app.connect);
+    gtk_widget_set_visible(app.connection, FALSE);
+    gtk_box_append(GTK_BOX(settings_box), app.connection);
     GtkWidget *settings = gtk_grid_new(); gtk_grid_set_column_spacing(GTK_GRID(settings), 12); gtk_grid_set_row_spacing(GTK_GRID(settings), 6);
     app.host = text_entry("news.example.com"); app.user = text_entry("Optional username");
     gtk_editable_set_width_chars(GTK_EDITABLE(app.host), 48);
@@ -209,7 +276,7 @@ int main(int argc, char **argv) {
     gtk_widget_set_tooltip_text(app.search,
         "Space-separated terms are ANDed. Prefix a term with - to exclude it. "
         "Use file:TERM to search filenames only; for example, file:.zip martin -file:bad");
-    gtk_widget_set_tooltip_text(app.mode, "Files: yEnc files assembled from parts\nArticles: every article\nText articles: only text posts (no yEnc in the subject); selecting one shows its body");
+    gtk_widget_set_tooltip_text(app.mode, "Files: yEnc files assembled from parts\nArticles: every article shown as an expandable RFC References thread\nText articles: text posts shown as an expandable RFC References thread; selecting one shows its body");
     gtk_box_append(GTK_BOX(filterrow), app.mode);
     gtk_box_append(GTK_BOX(filterrow), gtk_label_new("Group"));
     gtk_box_append(GTK_BOX(filterrow), app.group_dropdown);
@@ -227,7 +294,9 @@ int main(int argc, char **argv) {
     gtk_box_append(GTK_BOX(filterrow), app.hide_spam);
     gtk_box_append(GTK_BOX(filterrow), app.search); gtk_box_append(GTK_BOX(box), filterrow);
     app.store = g_list_store_new(VIEWER_TYPE_ROW);
-    app.selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(app.store)));
+    app.tree_model = gtk_tree_list_model_new(G_LIST_MODEL(g_object_ref(app.store)), FALSE, FALSE,
+                                             viewer_tree_children, &app, NULL);
+    app.selection = gtk_multi_selection_new(G_LIST_MODEL(g_object_ref(app.tree_model)));
     GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
     g_signal_connect(factory, "setup", G_CALLBACK(row_setup), &app); g_signal_connect(factory, "bind", G_CALLBACK(row_bind), &app);
     g_signal_connect(factory, "unbind", G_CALLBACK(row_unbind), &app);
@@ -274,17 +343,21 @@ int main(int argc, char **argv) {
     build_download_manager(&app, box);
     load_preferences(&app);
     if (apply_nntp2sql_config(&app)) status(&app, "Defaults loaded from your nntp2sql config (~/.config/nntp2sql/nntp2sql.conf).");
+    gtk_widget_set_visible(app.sqlite_browse, app.current_dbtype == 0);
     const char *init_type = backend_type_name(app.current_dbtype);
     gtk_entry_set_placeholder_text(GTK_ENTRY(app.connection), catalog_default_placeholder(init_type));
     gtk_editable_set_text(GTK_EDITABLE(app.connection),
         (app.conn_by_type[app.current_dbtype] && *app.conn_by_type[app.current_dbtype]) ?
         app.conn_by_type[app.current_dbtype] : catalog_default_connection(init_type));
+    database_fields_from_connection(&app);
     g_signal_connect(app.dbtype, "notify::selected", G_CALLBACK(dbtype_changed), &app);
     g_signal_connect(app.db_dropdown, "notify::selected", G_CALLBACK(db_dropdown_changed), &app);
     g_signal_connect(app.detect_dbs, "clicked", G_CALLBACK(detect_dbs_clicked), &app);
     g_signal_connect(app.load, "clicked", G_CALLBACK(start_load), &app);
+    g_signal_connect(app.connect, "clicked", G_CALLBACK(start_load), &app);
     g_signal_connect(app.stop_load, "clicked", G_CALLBACK(stop_load_clicked), &app);
     g_signal_connect(app.settings_button, "clicked", G_CALLBACK(show_settings), &app);
+    g_signal_connect(app.sqlite_browse, "clicked", G_CALLBACK(choose_sqlite_file), &app);
     g_signal_connect(app.search, "changed", G_CALLBACK(search_changed), &app);
     g_signal_connect(app.mode, "notify::selected", G_CALLBACK(mode_changed), &app);
     g_signal_connect(app.sort, "notify::selected", G_CALLBACK(sort_changed), &app);
@@ -310,6 +383,7 @@ int main(int argc, char **argv) {
         gtk_drop_down_set_selected(GTK_DROP_DOWN(app.dbtype), type);
         const char *cli_conn = (argc == 4 && argv[3] && *argv[3]) ? argv[3] : catalog_default_connection(backend_type_name(type));
         gtk_editable_set_text(GTK_EDITABLE(app.connection), cli_conn);
+        database_fields_from_connection(&app);
         start_discover_dbs(&app, FALSE);
         start_load(NULL, &app);
     } else {
@@ -327,7 +401,8 @@ int main(int argc, char **argv) {
     g_clear_pointer(&app.manager_build_catalogs, g_ptr_array_unref);
     g_hash_table_unref(app.manager_visible_rows);
     g_clear_object(&app.manager_selection); g_clear_object(&app.manager_store);
-    g_object_unref(app.db_list); g_object_unref(app.group_list); g_object_unref(app.selection); g_object_unref(app.store);
+    g_object_unref(app.db_list); g_object_unref(app.group_list); g_object_unref(app.selection);
+    g_object_unref(app.tree_model); g_object_unref(app.store);
     catalog_free(app.catalog); catalog_free(app.pending_download_catalog);
     if (app.all_groups) g_ptr_array_unref(app.all_groups);
     g_hash_table_unref(app.stream_file_positions); g_free(app.loaded_group); g_free(app.post_from);

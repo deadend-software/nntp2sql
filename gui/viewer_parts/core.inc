@@ -18,10 +18,18 @@ struct _ViewerRow {
     NewsFile *file;
     NewsArticle *article;
     guint depth; /* reply depth when shown threaded */
+    GListStore *children; /* owned child rows for threaded article trees */
 };
 G_DEFINE_TYPE(ViewerRow, viewer_row, G_TYPE_OBJECT)
 static void viewer_row_init(ViewerRow *self) { (void)self; }
-static void viewer_row_class_init(ViewerRowClass *klass) { (void)klass; }
+static void viewer_row_finalize(GObject *object) {
+    ViewerRow *row = VIEWER_ROW(object);
+    g_clear_object(&row->children);
+    G_OBJECT_CLASS(viewer_row_parent_class)->finalize(object);
+}
+static void viewer_row_class_init(ViewerRowClass *klass) {
+    G_OBJECT_CLASS(klass)->finalize = viewer_row_finalize;
+}
 
 #define VIEWER_TYPE_MANAGER_ROW (viewer_manager_row_get_type())
 G_DECLARE_FINAL_TYPE(ViewerManagerRow, viewer_manager_row, VIEWER, MANAGER_ROW, GObject)
@@ -54,7 +62,8 @@ typedef struct {
 
 struct App {
     GtkWindow *window, *settings_window;
-    GtkWidget *connection, *dbtype, *db_dropdown, *detect_dbs, *load, *search, *mode, *hide_incomplete, *group_dropdown, *host, *port, *user, *password;
+    GtkWidget *connection, *sqlite_browse, *dbtype, *db_dropdown, *detect_dbs, *load, *connect, *search, *mode, *hide_incomplete, *group_dropdown, *host, *port, *user, *password;
+    GtkWidget *db_fields, *db_path, *db_host, *db_port, *db_name, *db_user, *db_password;
     GtkWidget *settings_button;
     GtkWidget *security, *workers, *directory, *browse, *download, *download_to, *read;
     GtkWidget *queue_selected, *check_all, *clear_queue, *view_image, *auto_text, *save_images;
@@ -67,6 +76,7 @@ struct App {
     GtkStringList *db_list, *group_list;
     GListStore *store;
     GtkMultiSelection *selection;
+    GtkTreeListModel *tree_model;
     GtkWidget *list_widget, *sort;
     guint sort_mode;
     NewsCatalog *catalog, *pending_download_catalog;
@@ -123,6 +133,7 @@ static const char *entry_text(GtkWidget *entry) {
 static void set_busy(App *app, gboolean busy) {
     app->busy = busy;
     gtk_widget_set_sensitive(app->load, !busy && !app->manager_building && !app->queue_marking);
+    if (app->connect) gtk_widget_set_sensitive(app->connect, !busy && !app->manager_building && !app->queue_marking);
     if (app->detect_dbs) gtk_widget_set_sensitive(app->detect_dbs, !busy);
     if (app->stop_load) gtk_widget_set_sensitive(app->stop_load, busy);
     gtk_widget_set_sensitive(app->download, !busy && !app->download_busy && !app->manager_build_tasks && !app->queue_marking);
@@ -173,7 +184,7 @@ static void set_reading(App *app, gboolean reading) {
     app->reading = reading;
     gtk_widget_set_sensitive(app->read, !reading && !app->busy && !app->manager_build_tasks && !app->queue_marking);
 }
-/* View modes: 0 = yEnc files, 1 = all articles, 2 = text articles only (no yEnc marker in the subject). */
+/* View modes: 0 = yEnc files, 1 = all articles in RFC References trees, 2 = text articles only in those trees. */
 static guint view_mode(App *app) { return gtk_drop_down_get_selected(GTK_DROP_DOWN(app->mode)); }
 static const char *mode_noun(guint mode) { return mode == 0 ? "candidate yEnc files" : mode == 2 ? "text articles" : "articles"; }
 
@@ -188,6 +199,7 @@ static void block_scroll_changes(GtkWidget *dropdown) {
 }
 
 static void refresh_rows(App *app);
+static GListModel *viewer_tree_children(gpointer item, gpointer data);
 static void selection_changed(GtkSelectionModel *model, guint position, guint n_items, gpointer data);
 static void start_transfer(App *app, const char *directory, gboolean queued_only, NewsFile *single_file);
 static void start_read_window(App *app);
@@ -203,6 +215,8 @@ static void show_download_error_window(App *app, const char *title, const char *
 static void cancel_clicked(GtkButton *button, gpointer data);
 static void start_discover_dbs(App *app, gboolean auto_select);
 static void start_load(GtkButton *button, gpointer data);
+static void database_fields_from_connection(App *app);
+static void database_connection_from_fields(App *app);
 static void start_load_request(App *app, const char *group, gboolean groups_only);
 static void stop_load_clicked(GtkButton *button, gpointer data);
 
@@ -282,6 +296,7 @@ static double update_queue_download_rate(DownloadRequest *request, guint64 bytes
 }
 
 static void save_preferences(App *app) {
+    database_connection_from_fields(app);
     guint cur = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
     if (cur <= 2 && *entry_text(app->connection)) {
         g_free(app->conn_by_type[cur]);
@@ -509,7 +524,8 @@ static void row_check_toggled(GtkCheckButton *check, gpointer data) {
     if (app->binding_row) return;
     GtkListItem *item = g_object_get_data(G_OBJECT(check), "list-item");
     if (!item) return;
-    ViewerRow *row = VIEWER_ROW(gtk_list_item_get_item(item));
+    GtkTreeListRow *tree_row = GTK_TREE_LIST_ROW(gtk_list_item_get_item(item));
+    ViewerRow *row = tree_row ? VIEWER_ROW(gtk_tree_list_row_get_item(tree_row)) : NULL;
     if (!row) return;
     gboolean active = gtk_check_button_get_active(check);
     set_row_queued(app, row, active);
@@ -551,7 +567,9 @@ static void row_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpoi
     gtk_widget_set_margin_top(box, 6); gtk_widget_set_margin_bottom(box, 6);
     gtk_box_append(GTK_BOX(labels), title); gtk_box_append(GTK_BOX(labels), subtitle);
     gtk_box_append(GTK_BOX(box), check); gtk_box_append(GTK_BOX(box), icon); gtk_box_append(GTK_BOX(box), labels);
-    gtk_list_item_set_child(item, box);
+    GtkWidget *expander = gtk_tree_expander_new();
+    gtk_tree_expander_set_child(GTK_TREE_EXPANDER(expander), box);
+    gtk_list_item_set_child(item, expander);
     g_object_set_data(G_OBJECT(check), "list-item", item);
     g_signal_connect(check, "toggled", G_CALLBACK(row_check_toggled), app);
     g_object_set_data(G_OBJECT(item), "check", check);
@@ -560,7 +578,9 @@ static void row_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpoi
     g_object_set_data(G_OBJECT(item), "subtitle", subtitle);
 }
 static void row_update(App *app, GtkListItem *item) {
-    ViewerRow *row = VIEWER_ROW(gtk_list_item_get_item(item));
+    GtkTreeListRow *tree_row = GTK_TREE_LIST_ROW(gtk_list_item_get_item(item));
+    ViewerRow *row = tree_row ? VIEWER_ROW(gtk_tree_list_row_get_item(tree_row)) : NULL;
+    if (!row) return;
     NewsFile *file = row->file;
     NewsArticle *article = row->article;
     GtkWidget *check = g_object_get_data(G_OBJECT(item), "check");
@@ -598,12 +618,11 @@ static void row_update(App *app, GtkListItem *item) {
     }
     gtk_image_set_from_icon_name(GTK_IMAGE(g_object_get_data(G_OBJECT(item), "icon")),
                                 file || article->yenc ? "package-x-generic-symbolic" : "text-x-generic-symbolic");
-    gtk_widget_set_margin_start(gtk_list_item_get_child(item), (int)MIN(row->depth, 24U) * 20);
-    if (!file && row->depth > 0) {
-        char *indented = g_strconcat("\342\206\263 ", article->subject, NULL); /* "↳ " marks a reply */
-        gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(item), "title")), indented);
-        g_free(indented);
-    } else
+    GtkTreeExpander *expander = GTK_TREE_EXPANDER(gtk_list_item_get_child(item));
+    gtk_tree_expander_set_list_row(expander, tree_row);
+    /* Leaf articles do not need a disclosure arrow, but retain tree indentation when nested. */
+    gboolean has_replies = row->children && g_list_model_get_n_items(G_LIST_MODEL(row->children)) > 0;
+    gtk_tree_expander_set_hide_expander(expander, !has_replies);
     gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(item), "title")), file ? file->title : article->subject);
     gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(item), "subtitle")), subtitle);
     g_free(subtitle);
@@ -641,10 +660,20 @@ static ViewerRow *first_selected_row(App *app, guint64 *out_count) {
     ViewerRow *row = NULL;
     if (count > 0) {
         guint first_idx = gtk_bitset_get_minimum(selected);
-        row = g_list_model_get_item(G_LIST_MODEL(app->store), first_idx);
+        GtkTreeListRow *tree_row = g_list_model_get_item(G_LIST_MODEL(app->tree_model), first_idx);
+        if (tree_row) {
+            row = g_object_ref(gtk_tree_list_row_get_item(tree_row));
+            g_object_unref(tree_row);
+        }
     }
     gtk_bitset_unref(selected);
     return row;
+}
+
+static GListModel *viewer_tree_children(gpointer item, gpointer data) {
+    (void)data;
+    ViewerRow *row = VIEWER_ROW(item);
+    return row->children ? G_LIST_MODEL(g_object_ref(row->children)) : NULL;
 }
 static void selection_changed(GtkSelectionModel *model, guint position, guint n_items, gpointer data) {
     (void)model; (void)position; (void)n_items;
@@ -676,8 +705,10 @@ static void selection_changed(GtkSelectionModel *model, guint position, guint n_
             article->file->saved_path ? article->file->saved_path : "Not downloaded",
             article->part, article->total);
         g_free(state);
-    } else text = g_strdup_printf("%s%s\nFrom: %s\nDate: %s\nGroup: %s\nArticle: #%" G_GINT64_FORMAT "\nMessage-ID: %s\n\nChoose Read article to fetch its body.",
-        header_prefix, article->subject, article->author, article->date, article->group, article->number, article->message);
+    } else text = g_strdup_printf("%s%s\nFrom: %s\nDate: %s\nGroup: %s\nArticle: #%" G_GINT64_FORMAT
+        "\nMessage-ID: %s\nReferences: %s\nThread level: %u\n\nChoose Read article to fetch its body.",
+        header_prefix, article->subject, article->author, article->date, article->group, article->number,
+        article->message, article->refs && *article->refs ? article->refs : "(none)", row->depth);
     if (app->details) gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(app->details)), text, -1);
     g_free(header_prefix); g_free(text);
     /* Auto-load: a single selected text article fetches its body without pressing Read article. */

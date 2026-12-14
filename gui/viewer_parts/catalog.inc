@@ -16,6 +16,42 @@ static void populate_groups(App *app) {
 }/* ---- threading ---- */
 typedef struct { NewsArticle *article; guint depth; } ThreadItem;
 
+/* RFC 5536/5322 threading uses References as the reliable relationship.  The subject key is
+ * only a fallback for legacy posts which omit References, and is never allowed to override a
+ * valid Message-ID relationship. */
+static char *thread_subject_key(const char *subject, gboolean *is_reply) {
+    gboolean reply = FALSE;
+    char *copy = g_strdup(subject ? subject : "");
+    char *p = copy;
+    for (;;) {
+        while (g_ascii_isspace(*p)) ++p;
+        if (g_ascii_strncasecmp(p, "re:", 3) == 0) {
+            reply = TRUE; p += 3; continue;
+        }
+        if (g_ascii_strncasecmp(p, "re[", 3) == 0) {
+            char *q = p + 3;
+            while (g_ascii_isdigit(*q)) ++q;
+            if (*q == ']' && q[1] == ':') { reply = TRUE; p = q + 2; continue; }
+        }
+        break;
+    }
+    g_strstrip(p);
+    char *folded = g_utf8_casefold(p, -1);
+    char *normalized = g_utf8_normalize(folded, -1, G_NORMALIZE_NFKC);
+    g_free(folded);
+    if (is_reply) *is_reply = reply;
+    if (normalized) return normalized;
+    return g_strdup(p);
+}
+
+static gint thread_article_compare(gconstpointer left, gconstpointer right) {
+    const NewsArticle *a = *(NewsArticle * const *)left;
+    const NewsArticle *b = *(NewsArticle * const *)right;
+    gint64 an = a ? a->number : 0, bn = b ? b->number : 0;
+    if (an != bn) return an < bn ? -1 : 1;
+    return g_ascii_strcasecmp(a && a->date ? a->date : "", b && b->date ? b->date : "");
+}
+
 /* The article this one replies to: the last Message-ID in References that is present in the set. */
 static NewsArticle *thread_parent(const NewsArticle *a, GHashTable *by_id) {
     if (!a->refs || !*a->refs) return NULL;
@@ -24,16 +60,129 @@ static NewsArticle *thread_parent(const NewsArticle *a, GHashTable *by_id) {
         const char *close = end;
         while (close > a->refs && close[-1] != '>') --close;
         if (close <= a->refs) break;
-        const char *open = close - 1;
+        close--; /* point at the closing angle bracket */
+        const char *open = close;
         while (open > a->refs && open[-1] != '<') --open;
         if (open <= a->refs) break;
-        char *id = g_strndup(open - 1, (gsize)(close - open) + 1);
+        open--; /* include the opening angle bracket */
+        char *id = g_strndup(open, (gsize)(close - open) + 1);
         NewsArticle *parent = g_hash_table_lookup(by_id, id);
         g_free(id);
         if (parent && parent != a) return parent;
-        end = open - 1;
+        end = open;
     }
     return NULL;
+}
+
+static ViewerRow *thread_row_new(NewsArticle *article) {
+    ViewerRow *row = g_object_new(VIEWER_TYPE_ROW, NULL);
+    row->article = article;
+    row->children = g_list_store_new(VIEWER_TYPE_ROW);
+    return row;
+}
+
+static void thread_append_children(ViewerRow *parent, GPtrArray *children,
+                                   GHashTable *kids, GHashTable *seen, guint depth) {
+    for (guint i = 0; i < children->len; ++i) {
+        NewsArticle *article = g_ptr_array_index(children, i);
+        if (g_hash_table_contains(seen, article)) continue;
+        g_hash_table_add(seen, article);
+        ViewerRow *row = thread_row_new(article);
+        row->depth = depth;
+        g_list_store_append(parent->children, row);
+        GPtrArray *grandchildren = g_hash_table_lookup(kids, article);
+        if (grandchildren) thread_append_children(row, grandchildren, kids, seen, depth + 1);
+        g_object_unref(row);
+    }
+}
+
+/* Builds actual GtkTreeListModel rows. Every article is retained, including replies whose
+ * parent was filtered out; those replies simply become roots of their own visible tree. */
+static GPtrArray *thread_tree_rows(GPtrArray *articles) {
+    GHashTable *by_id = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTable *kids = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    GHashTable *subject_roots = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+    GPtrArray *roots = g_ptr_array_new();
+    for (guint i = 0; i < articles->len; ++i) {
+        NewsArticle *a = g_ptr_array_index(articles, i);
+        if (a->message && *a->message) g_hash_table_replace(by_id, a->message, a);
+    }
+    /* First attach every post whose RFC References chain identifies an available parent. */
+    GHashTable *parents = g_hash_table_new(g_direct_hash, g_direct_equal);
+    for (guint i = 0; i < articles->len; ++i) {
+        NewsArticle *a = g_ptr_array_index(articles, i);
+        NewsArticle *parent = thread_parent(a, by_id);
+        if (parent) g_hash_table_insert(parents, a, parent);
+    }
+    /* Index likely root posts by normalized subject for old servers/imports that omitted References. */
+    for (guint i = 0; i < articles->len; ++i) {
+        NewsArticle *a = g_ptr_array_index(articles, i);
+        if (g_hash_table_contains(parents, a)) continue;
+        gboolean is_reply = FALSE;
+        char *key = thread_subject_key(a->subject, &is_reply);
+        if (!is_reply) {
+            GPtrArray *list = g_hash_table_lookup(subject_roots, key);
+            if (!list) { list = g_ptr_array_new(); g_hash_table_insert(subject_roots, g_strdup(key), list); }
+            g_ptr_array_add(list, a);
+        }
+        g_free(key);
+    }
+    for (guint i = 0; i < articles->len; ++i) {
+        NewsArticle *a = g_ptr_array_index(articles, i);
+        if (!g_hash_table_contains(parents, a)) {
+            gboolean is_reply = FALSE;
+            char *key = thread_subject_key(a->subject, &is_reply);
+            if (is_reply) {
+                GPtrArray *list = g_hash_table_lookup(subject_roots, key);
+                /* A subject-only reply joins the latest matching original, but remains a sibling
+                 * below that root; later replies with References can form deeper subthreads. */
+                if (list && list->len) {
+                    NewsArticle *parent = g_ptr_array_index(list, list->len - 1);
+                    g_hash_table_insert(parents, a, parent);
+                }
+            }
+            g_free(key);
+        }
+    }
+    for (guint i = 0; i < articles->len; ++i) {
+        NewsArticle *a = g_ptr_array_index(articles, i);
+        NewsArticle *parent = g_hash_table_lookup(parents, a);
+        if (!parent) g_ptr_array_add(roots, a);
+        else {
+            GPtrArray *list = g_hash_table_lookup(kids, parent);
+            if (!list) { list = g_ptr_array_new(); g_hash_table_insert(kids, parent, list); }
+            g_ptr_array_add(list, a);
+        }
+    }
+    g_ptr_array_sort(roots, thread_article_compare);
+    GHashTableIter kid_iter; gpointer kid_key, kid_value;
+    g_hash_table_iter_init(&kid_iter, kids);
+    while (g_hash_table_iter_next(&kid_iter, &kid_key, &kid_value))
+        g_ptr_array_sort((GPtrArray *)kid_value, thread_article_compare);
+    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GPtrArray *rows = g_ptr_array_new_full(roots->len, g_object_unref);
+    for (guint i = 0; i < roots->len; ++i) {
+        NewsArticle *article = g_ptr_array_index(roots, i);
+        if (g_hash_table_contains(seen, article)) continue;
+        g_hash_table_add(seen, article);
+        ViewerRow *row = thread_row_new(article);
+        GPtrArray *children = g_hash_table_lookup(kids, article);
+        if (children) thread_append_children(row, children, kids, seen, 1);
+        g_ptr_array_add(rows, row);
+    }
+    /* Reference loops have no root; expose each remaining post rather than dropping it. */
+    for (guint i = 0; i < articles->len; ++i) {
+        NewsArticle *article = g_ptr_array_index(articles, i);
+        if (g_hash_table_contains(seen, article)) continue;
+        g_hash_table_add(seen, article);
+        ViewerRow *row = thread_row_new(article);
+        GPtrArray *children = g_hash_table_lookup(kids, article);
+        if (children) thread_append_children(row, children, kids, seen, 1);
+        g_ptr_array_add(rows, row);
+    }
+    g_hash_table_destroy(seen); g_ptr_array_unref(roots); g_hash_table_destroy(parents);
+    g_hash_table_destroy(subject_roots); g_hash_table_destroy(kids); g_hash_table_destroy(by_id);
+    return rows;
 }
 
 /* Orders 'articles' as discussion threads (each reply directly after its parent, with its depth). Replies whose
@@ -239,7 +388,7 @@ static void refresh_rows(App *app) {
     gboolean hide_incomplete = gtk_check_button_get_active(GTK_CHECK_BUTTON(app->hide_incomplete));
     gboolean hide_text = app->hide_text && gtk_check_button_get_active(GTK_CHECK_BUTTON(app->hide_text));
     gboolean hide_spam = app->hide_spam && gtk_check_button_get_active(GTK_CHECK_BUTTON(app->hide_spam));
-    GPtrArray *matched_text = text_only ? g_ptr_array_new() : NULL; /* text articles to be threaded below */
+    GPtrArray *matched_articles = !files ? g_ptr_array_new() : NULL; /* all article rows are threaded below */
     GPtrArray *array = files ? app->catalog->files : app->catalog->articles;
     GPtrArray *rows = g_ptr_array_new_full(MIN(array->len, 65536U), g_object_unref);
     for (guint i = 0; i < array->len; ++i) {
@@ -255,21 +404,16 @@ static void refresh_rows(App *app) {
             catalog_likely_spam(file->title, file->author) :
             catalog_likely_spam(article->subject, article->author))) continue;
         if (files ? !catalog_file_matches(file, query) : !catalog_article_matches(article, query)) continue;
-        if (text_only) { g_ptr_array_add(matched_text, article); continue; }
+        if (!files) { g_ptr_array_add(matched_articles, article); continue; }
         ViewerRow *row = g_object_new(VIEWER_TYPE_ROW, NULL);
         row->file = file;
         row->article = article;
         g_ptr_array_add(rows, row);
     }
-    if (text_only) { /* threaded: each reply directly under the post it answers */
-        GArray *ordered = thread_order(matched_text);
-        for (guint i = 0; i < ordered->len; ++i) {
-            ThreadItem *it = &g_array_index(ordered, ThreadItem, i);
-            ViewerRow *row = g_object_new(VIEWER_TYPE_ROW, NULL);
-            row->article = it->article; row->depth = it->depth;
-            g_ptr_array_add(rows, row);
-        }
-        g_array_unref(ordered); g_ptr_array_unref(matched_text);
+    if (!files) {
+        g_ptr_array_unref(rows);
+        rows = thread_tree_rows(matched_articles);
+        g_ptr_array_unref(matched_articles);
     }
     if (app->sort_mode != 0)
         g_ptr_array_sort_with_data(rows, row_compare, GUINT_TO_POINTER(app->sort_mode));
@@ -426,6 +570,7 @@ static void discover_finished(GObject *source, GAsyncResult *result, gpointer da
             const char *first_db = g_ptr_array_index(dbs, 0);
             char *updated_conn = catalog_format_connection_for_db(type_name, cur_conn, first_db);
             gtk_editable_set_text(GTK_EDITABLE(app->connection), updated_conn);
+            database_fields_from_connection(app);
             g_free(app->conn_by_type[cur_type]);
             app->conn_by_type[cur_type] = updated_conn;
         }
@@ -454,13 +599,59 @@ static void discover_finished(GObject *source, GAsyncResult *result, gpointer da
     if (dbs) g_ptr_array_unref(dbs);
     g_clear_error(&error);
 }
+static void database_fields_from_connection(App *app) {
+    if (!app->db_fields || !app->connection) return;
+    guint idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
+    const char *type = backend_type_name(idx);
+    const char *connection = entry_text(app->connection);
+    if (!strcmp(type, "sqlite")) {
+        if (app->db_path) gtk_editable_set_text(GTK_EDITABLE(app->db_path), connection ? connection : "");
+        gtk_stack_set_visible_child_name(GTK_STACK(app->db_fields), "sqlite");
+        return;
+    }
+    CatalogConnParams p;
+    catalog_parse_server_connection(type, connection, &p);
+    if (app->db_host) gtk_editable_set_text(GTK_EDITABLE(app->db_host), p.host ? p.host : "");
+    if (app->db_port) gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->db_port), p.port ? p.port : (idx == 2 ? 5432 : 3306));
+    if (app->db_name) gtk_editable_set_text(GTK_EDITABLE(app->db_name), p.database ? p.database : "");
+    if (app->db_user) gtk_editable_set_text(GTK_EDITABLE(app->db_user), p.user ? p.user : "");
+    if (app->db_password) gtk_editable_set_text(GTK_EDITABLE(app->db_password), p.password ? p.password : "");
+    gtk_stack_set_visible_child_name(GTK_STACK(app->db_fields), "server");
+    catalog_conn_params_clear(&p);
+}
+
+static void database_connection_from_fields(App *app) {
+    if (!app->db_fields || !app->connection) return;
+    guint idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
+    const char *type = backend_type_name(idx);
+    char *connection = NULL;
+    if (!strcmp(type, "sqlite")) {
+        connection = g_strdup(app->db_path ? entry_text(app->db_path) : "");
+    } else {
+        guint port = app->db_port ? (guint)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(app->db_port)) : 0;
+        connection = g_strdup_printf("host=%s dbname=%s user=%s password=%s port=%u",
+                                     app->db_host ? entry_text(app->db_host) : "",
+                                     app->db_name ? entry_text(app->db_name) : "",
+                                     app->db_user ? entry_text(app->db_user) : "",
+                                     app->db_password ? entry_text(app->db_password) : "", port);
+    }
+    gtk_editable_set_text(GTK_EDITABLE(app->connection), connection);
+    if (idx <= 2) {
+        g_free(app->conn_by_type[idx]);
+        app->conn_by_type[idx] = g_strdup(connection);
+    }
+    g_free(connection);
+}
+
 static void start_discover_dbs(App *app, gboolean auto_select) {
+    database_connection_from_fields(app);
     guint idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
     const char *type = backend_type_name(idx);
     const char *conn = entry_text(app->connection);
     if (!conn || !*conn) {
         conn = catalog_default_connection(type);
         gtk_editable_set_text(GTK_EDITABLE(app->connection), conn);
+        database_fields_from_connection(app);
     }
     DiscoverRequest *r = g_new0(DiscoverRequest, 1);
     r->type = g_strdup(type);
@@ -494,6 +685,7 @@ static void dbtype_changed(GObject *object, GParamSpec *parameter, gpointer data
     const char *target_conn = (app->conn_by_type[new_idx] && *app->conn_by_type[new_idx]) ?
         app->conn_by_type[new_idx] : catalog_default_connection(type);
     gtk_editable_set_text(GTK_EDITABLE(app->connection), target_conn);
+    database_fields_from_connection(app);
     start_discover_dbs(app, TRUE);
 }
 static void db_dropdown_changed(GObject *object, GParamSpec *parameter, gpointer data) {
@@ -508,6 +700,7 @@ static void db_dropdown_changed(GObject *object, GParamSpec *parameter, gpointer
     const char *type = backend_type_name(type_idx);
     char *updated = catalog_format_connection_for_db(type, entry_text(app->connection), db_name);
     gtk_editable_set_text(GTK_EDITABLE(app->connection), updated);
+    database_fields_from_connection(app);
     g_free(app->conn_by_type[type_idx]);
     app->conn_by_type[type_idx] = updated;
     if (!app->busy) start_load(NULL, app);

@@ -1,4 +1,5 @@
-    if (log_path) log_open(log_path);
+    if (log_path && !log_open(log_path))
+        fatal(ERR_CONFIG, "Could not open log file '%s': %s", log_path, strerror(errno));
     infof("Starting nntp2sql");
 
     /* Reading stored settings is always about one named database, never one picked up from a config file. */
@@ -194,6 +195,8 @@
         if (!mysql_real_connect(db.mysql, mh, mu, mpass, db_name, mp, NULL, CLIENT_FOUND_ROWS)) {
             fatal(ERR_DB_CONNECT, "mysql connect failed: %s", mysql_error(db.mysql));
         }
+        if (mysql_set_character_set(db.mysql, "utf8mb4") != 0)
+            fatal(ERR_DB_CONNECT, "mysql UTF-8 character set setup failed: %s", mysql_error(db.mysql));
     }
 #ifdef HAVE_PQ
     else if (db.type == DB_POSTGRES) {
@@ -207,6 +210,8 @@
                  db_pass?db_pass:"");
         PGconn *pgc = PQconnectdb(conninfo);
         if (PQstatus(pgc) != CONNECTION_OK) fatal(ERR_DB_CONNECT, "postgres connect failed: %s", PQerrorMessage(pgc));
+        if (PQsetClientEncoding(pgc, "UTF8") != 0)
+            fatal(ERR_DB_CONNECT, "postgres UTF-8 client encoding setup failed: %s", PQerrorMessage(pgc));
         db.impl = pgc;
     }
 #else

@@ -27,7 +27,7 @@ typedef struct NewsFile NewsFile;
 typedef struct {
     gint64 number;
     char *subject, *author, *date, *message;
-    char *refs; /* References header, kept for text articles only (threading and replies) */
+    char *refs; /* RFC References header, used to build the article discussion tree */
     const char *group; /* interned in NewsCatalog.groups */
     guint part, total;
     gboolean yenc, queued;

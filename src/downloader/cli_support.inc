@@ -15,6 +15,7 @@ static const char *const HELP_LINES[] = {
     "Articles are fetched over NNTP and stored in SQLite, MySQL/MariaDB or PostgreSQL. Re-running is safe:\n",
     "each article is stored once per (group, article number), so fetching a range again updates rows instead\n",
     "of duplicating them. Bulk downloads store only headers; isotope-viewer fetches bodies and files on demand.\n",
+    "Text metadata is kept as UTF-8; invalid legacy header bytes are converted to Windows-1252-compatible UTF-8.\n",
     "A single article can also be read directly from NNTP, with an optional body, without a database.\n",
     "\n",
     "NEWS SERVER (NNTP)\n",
@@ -172,6 +173,14 @@ static const char *const HELP_LINES[] = {
     "  10-15 network, TLS, NNTP greeting/command or login error      20-22 database connect, schema or statement error\n",
     "  30 runtime error, or a download that finished with failed requests or writes\n",
     "\n",
+    "ERROR HANDLING\n",
+    "  Argument and configuration errors include the option, file and line where possible and exit 2 or 3.\n",
+    "  Network, TLS/authentication and database failures retain the separate exit-code ranges above.\n",
+    "  Individual missing or failed article requests are retried and reported; a run with failed requests\n",
+    "  or writes exits 30 even when other articles were stored successfully. --log is append-only and a\n",
+    "  log-open/write failure is fatal instead of being silently ignored. Ctrl+C commits completed work,\n",
+    "  closes connections, and exits 130. Passwords are masked in summaries but saved in plain text.\n",
+    "\n",
     "EXAMPLES\n",
     "  Newest 5000 articles of a group into a local SQLite file:\n",
     "    @PROG@ --host news.example.com --ssl --user me --pass secret \\\n",
@@ -216,7 +225,8 @@ static const char *const HELP_LINES[] = {
     "                              search combines space-separated AND terms, exclusions and filename-only\n",
     "                              file: terms; the optional likely-spam filter is heuristic. Multi-file\n",
     "                              queues download concurrently.\n",
-    "                              Text posts are shown as threads;\n",
+    "                              Text posts are shown as an expandable References-based tree, with replies\n",
+    "                              nested beneath their parent and article metadata plus type icons in each row.\n",
     "                              Read article opens a window with the text and any image it carries, from\n",
     "                              which you can reply (NNTP POST, always confirmed first). yEnc files are\n",
     "                              queued and downloaded; a file is saved only when every part is present and\n",
@@ -533,7 +543,14 @@ static int write_conf(const char *path,
     fprintf(f,"progress_mode=%s\n", progress_mode_name(progress_mode));
     fprintf(f,"threads=%d\n", threads);
     fprintf(f,"retries=%d\n", retries);
-    return fclose(f) == 0;
+    int failed = ferror(f);
+    int saved_errno = failed && errno ? errno : 0;
+    if (fclose(f) != 0) {
+        failed = 1;
+        if (!saved_errno && errno) saved_errno = errno;
+    }
+    if (failed) errno = saved_errno ? saved_errno : EIO;
+    return !failed;
 }
 
 static void report_interrupt_and_exit(DB *db, Conn *c, long long missing) {

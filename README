@@ -1,4 +1,4 @@
-nntp2sql (0.78beta) - download Usenet (NNTP) article headers into a SQL database
+nntp2sql (0.78beta) - download Usenet (NNTP) article headers into a SQL database with UTF-8 text support
 
 Programs:
   nntp2sql               command-line downloader (SQLite, MySQL/MariaDB, PostgreSQL)
@@ -6,8 +6,11 @@ Programs:
   isotope-viewer        GTK4 browser: articles, yEnc files, streaming progress, filters, concurrent downloads
   hydrogen-group-viewer GTK4 browser for the groups table
 
-Isotope streams headers as a database is read and has a Stop loading control. Its search supports ANDed
-terms, exclusions (-term), filename-only terms (file:term), and an optional likely-spam filter. See
+Isotope streams headers as a database is read and has a Stop loading control. Its article reader includes
+metadata and icons, and Text articles mode presents an expandable References tree with replies nested under
+their parent. Its search supports ANDed terms, exclusions (-term), filename-only terms (file:term), and an
+optional likely-spam filter. CLI failures report categorized exit codes and actionable context; failed log
+opens/writes are fatal, and Ctrl+C exits 130 after cleanup. See
 README.md and the man pages for all features, command-line options, and known limitations.
 
 Version commands:

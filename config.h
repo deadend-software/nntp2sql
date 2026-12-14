@@ -2,7 +2,7 @@
 /* config.h.in.  Generated from configure.ac by autoheader.  */
 
 /* Define if libpq (PostgreSQL) is available */
-#define HAVE_PQ 1
+/* #undef HAVE_PQ */
 
 /* Name of package */
 #define PACKAGE "nntp2sql"

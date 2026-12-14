@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <locale.h>
 #include <strings.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -129,13 +130,10 @@ static const char *describe_error(AppError e) {
     }
 }
 
-static void log_open(const char *path) {
-    if (path && *path) {
-        g_log = fopen(path, "a");
-        if (!g_log) {
-            fprintf(stderr, "Could not open log file %s: %s\n", path, strerror(errno));
-        }
-    }
+static int log_open(const char *path) {
+    if (!path || !*path) return 1;
+    g_log = fopen(path, "a");
+    return g_log != NULL;
 }
 
 static void log_close(void) {

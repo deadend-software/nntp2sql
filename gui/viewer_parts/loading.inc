@@ -222,6 +222,7 @@ static void load_finished(GObject *source, GAsyncResult *result, gpointer data) 
         guint cur_type = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
         if (catalog->resolved_connection && *catalog->resolved_connection) {
             gtk_editable_set_text(GTK_EDITABLE(app->connection), catalog->resolved_connection);
+            database_fields_from_connection(app);
             if (cur_type <= 2) {
                 g_free(app->conn_by_type[cur_type]);
                 app->conn_by_type[cur_type] = g_strdup(catalog->resolved_connection);
@@ -285,10 +286,12 @@ static void load_finished(GObject *source, GAsyncResult *result, gpointer data) 
 }
 static void start_load_request(App *app, const char *group, gboolean groups_only) {
     if (app->busy || app->queue_marking) return;
+    database_connection_from_fields(app);
     guint type_idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(app->dbtype));
     const char *type = backend_type_name(type_idx);
     if (!*entry_text(app->connection)) {
         gtk_editable_set_text(GTK_EDITABLE(app->connection), catalog_default_connection(type));
+        database_fields_from_connection(app);
     }
     LoadRequest *r = g_new0(LoadRequest, 1);
     r->type = g_strdup(type);

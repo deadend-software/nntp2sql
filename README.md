@@ -37,6 +37,10 @@ Run `nntp2sql` with no arguments for the complete, always-current option referen
   one request per worker),
   `--compress` to negotiate standard NNTP DEFLATE compression when advertised
 - Clean Ctrl+C: workers unwind normally and stored progress is committed before exit
+- Failures are reported with actionable context and categorized exit codes: argument/configuration (2/3),
+  network/TLS/NNTP/authentication (10–15), database (20–22), and runtime or partially failed downloads (30).
+  Failed article requests are retried and a run that finishes with failed requests or writes exits non-zero;
+  `--log` failures are fatal instead of silently disabling logging. Ctrl+C exits 130 after cleanup.
 - `--show-speed` prints average article and byte rates after each group
 - `tetra` provides keyboard-driven configuration editing, secure load/save, and foreground download launch
 - Tetra uses a plain terminal interface by default; pass `--color` to enable colors or `--theme auto|dark|light`
@@ -50,6 +54,8 @@ Run `nntp2sql` with no arguments for the complete, always-current option referen
   cross-posts are kept)
 - Headers that are not valid UTF-8 (Latin-1 / Windows-1252 from old newsreaders) are converted instead of
   being rejected by the database
+- Text metadata, article bodies, JSON output, viewer search, and database connections use UTF-8; MySQL uses
+  `utf8mb4` and PostgreSQL uses a UTF-8 client encoding when supported
 
 **Groups**
 - `--list-groups` downloads the server's whole newsgroup list into the `groups` table
@@ -78,6 +84,8 @@ Run `nntp2sql` with no arguments for the complete, always-current option referen
   separate window, and Clear queue cancels active downloads as well as removing pending items. Header loading
   can continue during downloads, with independent cancellation and progress; the manager shows active worker
   utilization and presents each verified result as one file.
+- In **Text articles** mode, Isotope displays a native expandable tree built from `References`: every reply is
+  nested beneath the article it answers, including metadata, type icons, selection, and Read article actions.
 - Hydrogen is the sortable group catalog reader. Both viewers have separate `--version` output.
 
 ## Requirements
@@ -440,11 +448,13 @@ read and elapsed time; an available database total is marked as an estimate. **S
 active read.
 
 The top header bar has icon buttons to detect databases, open/reload the selected database, and open Settings.
-Settings contains the database and NNTP connection details, worker count, and default download folder.
+Settings contains the database and NNTP connection details, worker count, and default download folder. When
+SQLite is selected, it also shows a filtered SQLite database file chooser; the chooser is hidden for MySQL and
+PostgreSQL.
 Preferences and filters are remembered between runs.
 
 - **Files** lists yEnc files grouped from their parts; **Articles** lists individual posts; **Text articles**
-  shows text posts as `References`-based discussion threads.
+  shows text posts as an expandable `References`-based discussion tree, with every reply nested beneath its parent.
 - Use **Sort** to order the current list by the Subject, From/poster, Date, Newsgroups, Message-ID, or References
   header, or by article number or file size. Choose either direction where applicable. The default order
   preserves the existing article sequence and threaded layout.
@@ -549,8 +559,8 @@ header bytes but does not make the provider generate article metadata faster.
   parts are missing. It writes the original filename and declared size, with missing ranges zero-filled for
   PAR2/PAR3 repair. Ambiguous parts, corrupt data and cancelled downloads are not published.
 - **isotope-viewer.** Loads one group's articles at a time (choosing "All groups" loads everything into
-  memory); the spam filter is a heuristic and can hide wanted posts; threads use only the `References` header
-  and only in Text articles mode; only the first image of
+  memory); the spam filter is a heuristic and can hide wanted posts; thread nesting uses only the `References`
+  header and only in Text articles mode; filtered-out parents cause replies to appear as visible roots; only the first image of
   an article is shown and uuencoded attachments are not decoded; images in file downloads are recognised by
   the file name in the subject; a download will not overwrite an existing file.
 - **Posting.** Replies only: no new threads, cancels or attachments; the server assigns the Message-ID and
